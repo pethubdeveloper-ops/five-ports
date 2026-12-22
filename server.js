@@ -14,6 +14,10 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
 // This computer's Wi-Fi addresses, so phones can reach a game that runs on a laptop.
 const lan = () => Object.values(os.networkInterfaces()).flat().filter(i => i && i.family === 'IPv4' && !i.internal && !i.address.startsWith('169.254.')).map(i => i.address)
   .sort((a, b) => b.startsWith('192.168.') - a.startsWith('192.168.'));
+function openBrowser(url) {
+  const [cmd, args] = process.platform === 'win32' ? ['explorer.exe', [url]] : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
+  try { require('child_process').spawn(cmd, args, { stdio: 'ignore', detached: true }).on('error', () => {}).unref(); } catch {}
+}
 const rooms = new Map(); // code -> { game, socks:Set }
 
 const server = http.createServer(async (req, res) => {
@@ -27,7 +31,8 @@ const server = http.createServer(async (req, res) => {
     const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim() === 'https' ? 'https' : 'http';
     let host = String(req.headers.host || '');
     if (/^(localhost|127\.0\.0\.1)(:|$)/.test(host) && lan()[0]) host = lan()[0] + ':' + PORT; // phones cannot open "localhost"
-    const svg = await QRCode.toString(`${proto}://${host}/?room=${c}`, { type: 'svg', margin: 1, color: { dark: '#2B1A10', light: '#F6ECD6' } });
+    const base = process.env.PUBLIC_URL || `${proto}://${host}`; // PUBLIC_URL is set by play-online.js
+    const svg = await QRCode.toString(`${base}/?room=${c}`, { type: 'svg', margin: 1, color: { dark: '#2B1A10', light: '#F6ECD6' } });
     res.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'no-store' }).end(svg); return;
   }
   let p;
@@ -125,7 +130,14 @@ wss.on('connection', ws => {
 setInterval(() => { for (const ws of wss.clients) { if (!ws.alive) { ws.terminate(); continue; } ws.alive = false; ws.budget = BUDGET; ws.ping(); } }, 20000).unref();
 setInterval(() => { for (const [c, r] of rooms) if (!r.socks.size && Date.now() - r.game.touched > IDLE_MS) rooms.delete(c); }, 600000).unref();
 
+wss.on('error', () => {}); // startup errors are reported by the server handler below
+server.on('error', e => {
+  console.log(e.code === 'EADDRINUSE' ? 'Five Ports is already running. Close the other black window first.' : e.message); process.exit(1);
+});
 server.listen(PORT, '0.0.0.0', () => {
   console.log('Five Ports is running on port ' + PORT);
+  if (process.env.OPEN_BROWSER) openBrowser('http://localhost:' + PORT);
   if (!process.env.RENDER) for (const a of lan()) console.log(`On the same Wi-Fi, open:  http://${a}:${PORT}`);
 });
+
+module.exports = { openBrowser, PORT };

@@ -7,6 +7,6 @@ if errorlevel 1 (
   exit /b 1
 )
 if not exist node_modules call npm install
-start "" http://localhost:5000
-call npm start
+set OPEN_BROWSER=1
+node server.js
 pause
