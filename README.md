@@ -11,11 +11,12 @@ Needs Node 18 or newer.
 
 Then open http://localhost:5000. The port can be changed with the `PORT` environment variable.
 
-`npm test` plays 54 full games with simulated players, six of them with players who never respond, and checks that no screen ever receives a secret it should not have.
+`npm test` plays 86 full games with simulated players, six of them with players who never respond, and checks that no screen ever receives a secret it should not have.
 
 ## What the host can set
 
-- **Roles.** Simple (crew and pirates only), Navigator (the Navigator knows the pirates, and the Pirate Captain gets one strike at the end) or Full crew (adds the Lookout and the Smuggler).
+- **Game mode.** Simple (crew and pirates only), Navigator (the Navigator knows the pirates, and the Pirate Captain gets one strike at the end) Full crew (adds the Lookout and the Smuggler), Shadows (adds the Forger, a pirate the Navigator cannot see, and with 10 or more players the Stowaway, a pirate who works alone) or Custom (choose the special roles).
+- **Spyglass.** After rounds 2, 3 and 4, its holder secretly sees if one player is Crew or Pirate, then that player holds it.
 - **Time for each step.** 1, 2, 3 or 5 minutes. The game moves on as soon as everyone has answered. If time runs out, the crew is filled at random, a missing vote counts as Approve, and a missing mission card counts as Help.
 - **Sound.** On every phone, or on one device only for playing in the same room.
 

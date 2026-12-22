@@ -92,7 +92,7 @@ const actions = {
   }
 };
 const inRoom = {
-  start: g => g.start, ready: g => g.ready, propose: g => g.propose, next: g => g.next, lobby: g => g.lobby
+  start: g => g.start, ready: g => g.ready, propose: g => g.propose, next: g => g.next, lobby: g => g.lobby, handover: g => g.handOver
 };
 function act(ws, m) {
   if (m.t === 'hi') return; // sent by open screens every few minutes so free hosts do not fall asleep mid-game
@@ -103,6 +103,7 @@ function act(ws, m) {
   if (Object.hasOwn(inRoom, m.t)) inRoom[m.t](g).call(g, id);
   else if (m.t === 'toggle') g.toggle(id, m.id);
   else if (m.t === 'strike') g.strike(id, m.id);
+  else if (m.t === 'look') g.look(id, m.id);
   else if (m.t === 'set') g.set(id, m.k, m.v);
   else if (m.t === 'vote') g.vote(id, m.yes);
   else if (m.t === 'play') g.play(id, m.success);

@@ -58,7 +58,7 @@ function take(s) {
   if (first) seenResult = id; // joined or came back late: do not replay old missions
   else if (s.phase === 'missionResult' && id > (seenResult || 0)) { seenResult = id; playMission(s); }
   if (!first && was !== s.phase) cues(s, old);
-  Sound.music(['vote', 'voteResult', 'mission', 'guess'].includes(s.phase) || (s.phase === 'missionResult' && !cine) ? 'tense' : 'jig');
+  Sound.music(['vote', 'voteResult', 'mission', 'guess', 'spyglass'].includes(s.phase) || (s.phase === 'missionResult' && !cine) ? 'tense' : 'jig');
   render();
 }
 function cues(s) {
@@ -67,6 +67,7 @@ function cues(s) {
   if (s.phase === 'vote') { Sound.fx('swoosh', .6); buzz(50); }
   if (s.phase === 'voteResult') { s.players.forEach((p, i) => Sound.fx('stamp', .5, .15 + i * step())); Sound.fx(s.last.passed ? 'gold' : 'crack', .5, .3 + s.players.length * step()); }
   if (s.phase === 'mission') { Sound.fx('creak', .7); if (s.me && s.team.includes(s.me.id)) buzz([80, 60, 80]); }
+  if (s.phase === 'spyglass') { Sound.fx('bell', .6); if (isMe(s.holder)) buzz([60, 60, 60]); }
   if (s.phase === 'guess') Sound.fx('thunder', .7);
   if (s.phase === 'end' && !cine) finale();
 }
@@ -96,7 +97,7 @@ async function playMission(s) {
   await Promise.race([film, skipped]); if (cine !== me) return;
   $cine.className = 'on bye'; await wait(420); if (cine !== me) return;
   cine = null; $cine.hidden = true; $cine.replaceChildren(); document.body.classList.remove('film'); if (state && state.phase === 'end') finale();
-  if (state) Sound.music(state.phase === 'missionResult' || ['vote', 'voteResult', 'mission', 'guess'].includes(state.phase) ? 'tense' : 'jig'); lastKey = ''; render();
+  if (state) Sound.music(state.phase === 'missionResult' || ['vote', 'voteResult', 'mission', 'guess', 'spyglass'].includes(state.phase) ? 'tense' : 'jig'); lastKey = ''; render();
 }
 
 /* ---------- pieces ---------- */
@@ -105,14 +106,23 @@ const isMe = id => !!state.me && state.me.id === id;
 const iLead = () => isMe(state.leaderId), iHost = () => isMe(state.hostId), canGo = () => iLead() || iHost();
 const sabs = n => `${n} Sabotage${n > 1 ? 's' : ''}`;
 const tally = (r, need) => !r.fails ? 'Every card was Help' : r.ok ? `${sabs(r.fails)}, but the pirates needed ${need}` : `${sabs(r.fails)}. The pirates needed ${need}.`;
-const NAMES = { saboteur: 'Pirate Captain' }, face = f => NAMES[f] || cap(f);
+const NAMES = { saboteur: 'Pirate Captain' }, face = f => f.startsWith('mate-') ? 'Sailor' : f.startsWith('raider-') ? 'Raider' : NAMES[f] || cap(f);
+const pic = (f, x = {}) => { const [a, b] = f.split('-'); return art((b || a) + '.jpg', face(f), { ...x, class: (x.class || '') + (b ? ' flipx' : '') }); };
+const WHO = { // what each special role does, for the lobby and the rules
+  navigator: 'Crew. Knows who the pirates are.', lookout: 'Crew. Sees the Navigator, but the Smuggler looks the same.',
+  saboteur: 'Pirate. Gets one last strike at the Navigator.', smuggler: 'Pirate. Looks like the Navigator to the Lookout.',
+  forger: 'Pirate. The Navigator cannot see them.', stowaway: 'Pirate who works alone. The other pirates do not know them.'
+};
 const POWER = {
   navigator: ['You know who the pirates are.', 'Guide the crew quietly. If you win, the Pirate Captain gets one guess at who you are.'],
   saboteur: ['You strike last.', 'If the crew lands three ships, you can still win by finding the Navigator.'],
   lookout: ['You spotted two people.', 'One is the Navigator. The other is the Smuggler, a pirate.'],
-  smuggler: ['You look like the Navigator.', 'The Lookout sees you both and cannot tell which is which.']
+  smuggler: ['You look like the Navigator.', 'The Lookout sees you both and cannot tell which is which.'],
+  forger: ['Your papers look perfect.', 'The Navigator knows the other pirates, but not you.'],
+  stowaway: ['You work alone.', 'The other pirates do not know you, and you do not know them. The Navigator can see you.']
 };
-const ROLES = { simple: ['Simple', 'Crew against pirates. Good for first-timers.'], navigator: ['Navigator', 'The Navigator knows the pirates. The Pirate Captain gets one last strike.'], full: ['Full crew', 'Adds the Lookout and the Smuggler. Best with 7 or more.'] };
+const ROLES = { simple: ['Simple', 'Crew against pirates. Good for first-timers.'], navigator: ['Navigator', 'The Navigator knows the pirates. The Pirate Captain gets one last strike.'], full: ['Full crew', 'Adds the Lookout and the Smuggler. Best with 7 or more.'],
+  shadows: ['Shadows', 'Adds the Forger, a pirate even the Navigator cannot see. With 10 or more, a Stowaway hides on board too.'], custom: ['Custom', 'Choose the special roles yourself.'] };
 
 function clock() { return h('div.clock', { role: 'timer', hidden: !endsAt, 'aria-label': 'Time left' }, h('i'), h('b', null, '')); }
 function tickClock() {
@@ -135,7 +145,7 @@ function map() {
       return h('li.port' + (r ? (r.ok ? '.ok' : '.bad') : now ? '.now' : ''), null, h('div.disc', { 'aria-hidden': 'true' }, r ? '' : [String(n), svg(MAN)]),
         h('div.cap' + (r ? '' : '.sab'), null, r ? (r.ok ? 'Safe' : 'Sunk') : `${s.needs[i]} sabotage${s.needs[i] > 1 ? 's' : ''}`, h('span.sr', null, ` Mission ${i + 1}, ${n} players`)));
     })), h('div.boat', { style: `left:${10 + at * 20}%`, 'aria-hidden': 'true' }, art('shipmini.webp')),
-    over || s.phase === 'missionResult' ? null : needLine(),
+    over || ['missionResult', 'spyglass'].includes(s.phase) ? null : needLine(),
     h('div.track', null, h('span', null, 'Vote'), [1, 2, 3, 4, 5].map(x => h('span.pip' + (x === 5 ? '.last' : '') + (x === s.attempt ? '.on' : ''), { 'aria-current': x === s.attempt ? 'step' : null }, String(x)))));
 }
 const MAN = 'M12 4a4 4 0 1 1 0 8a4 4 0 0 1 0-8zM4 21c0-5 3.500-7.500 8-7.500s8 2.500 8 7.500z';
@@ -143,7 +153,7 @@ function needLine() { const n = state.needs[state.mission]; return h('p.need', n
 const tag = (cls, long, short, x = {}) => h('span.tag2' + cls, x, h('span.lg', null, long), h('span.sm', { 'aria-hidden': 'true' }, short));
 function crew(o = {}) {
   return h('ul.crew' + (o.big ? '.big' : ''), { style: `--rows:${Math.ceil(state.players.length / 2)};--rows3:${Math.ceil(state.players.length / 3)};--rows4:${Math.ceil(state.players.length / 4)}` }, state.players.map((p, i) => {
-    const sel = o.sel ? o.sel === p.id : state.team && state.team.includes(p.id) && !['end', 'guess', 'roles'].includes(state.phase);
+    const sel = 'sel' in o ? o.sel === p.id : state.team && state.team.includes(p.id) && !['end', 'guess', 'roles'].includes(state.phase);
     const seen = state.me && state.me.sees && o.eyes !== false && peek && state.me.sees.includes(p.id);
     const cls = (sel ? '.sel' : '') + (p.online ? '' : '.off') + (seen ? '.seen' : '') + (state.phase === 'guess' && p.spy ? '.pir' : ''), can = o.pick && (!o.can || o.can(p));
     const body = [p.id === state.leaderId && !['end', 'guess', 'roles', 'lobby'].includes(state.phase) ? art('wheel.webp', 'Leader') : null, h('span.nm', null, p.name + (isMe(p.id) ? ' (you)' : '')), o.tag ? o.tag(p, i) : !p.online ? tag('.wait', 'Offline', 'off') : null];
@@ -161,11 +171,14 @@ function roleCard() {
   const m = state.me;
   const set = v => e => { if (e.type.startsWith('key') && e.key !== ' ' && e.key !== 'Enter') return; e.preventDefault(); if (peek === v) return; peek = v; if (v) Sound.fx('flip', .4); el.classList.toggle('open', v); part.classList.toggle('show', v); if (!v && pending) { pending = false; render(); } };
   const el = h('button.peek' + (m.spy ? '.spy' : '') + (peek ? '.open' : ''), { type: 'button', 'aria-label': 'Hold to see your secret role', onpointerdown: set(true), onpointerup: set(false), onpointercancel: set(false), onpointerleave: set(false), onkeydown: set(true), onkeyup: set(false), oncontextmenu: e => e.preventDefault() },
-    h('span.turn', null, h('span.cover', null, art('wheel.webp'), 'Hold to look'), h('span.facein', null, art(m.face + '.jpg', face(m.face), { class: 'face' }), h('span.info', null, face(m.face), h('strong', null, m.spy ? 'Pirate' : 'Crew')))));
+    h('span.turn', null, h('span.cover', null, art('wheel.webp'), 'Hold to look'), h('span.facein', null, pic(m.face, { class: 'face' }), h('span.info', null, face(m.face), h('strong', null, m.spy ? 'Pirate' : 'Crew')))));
   const lines = [];
-  if (m.power) lines.push(h('b', null, POWER[m.power][0]), ' ' + POWER[m.power][1]);
-  if (m.sees) lines.push(h('p.names', null, m.power === 'navigator' ? 'Pirates: ' : 'Navigator or Smuggler: ', list(m.sees.map(i => P(i).name))));
-  if (m.spy) lines.push(h('p.names', null, 'Fellow pirates: ', list(m.partners.map(i => P(i).name))));
+  const on = state.special;
+  if (m.power === 'lookout' && m.sees.length === 1) lines.push(h('b', null, 'You know the Navigator.'), ' Protect them, and never say how you know.');
+  else if (m.power) lines.push(h('b', null, m.power === 'navigator' && on.includes('forger') ? 'You know every pirate except the Forger.' : POWER[m.power][0]), ' ' + POWER[m.power][1]);
+  if (m.sees) lines.push(h('p.names', null, m.power === 'navigator' ? 'Pirates: ' : m.sees.length === 1 ? 'Navigator: ' : 'Navigator or Smuggler: ', list(m.sees.map(i => P(i).name))));
+  if (m.partners) lines.push(h('p.names', null, m.partners.length ? ['Fellow pirates: ', list(m.partners.map(i => P(i).name))] : 'You know no other pirate.', on.includes('stowaway') ? '. A Stowaway is also hiding.' : null));
+  if (m.looks) lines.push(h('p.names', null, 'Spyglass: ', list(m.looks.map(l => `${P(l.id).name} is ${l.spy ? 'Pirate' : 'Crew'}`))));
   if (!m.power && !m.spy) lines.push(`${state.spyCount} pirates are on board. Find them, and always play Help.`);
   const part = h('div.partners' + (peek ? '.show' : ''), null, lines);
   return h('div.rolebox', null, el, part);
@@ -181,7 +194,7 @@ function sheets() {
     story: () => storyPage(),
     menu: () => [h('h2', null, 'Menu'), btn(Sound.muted ? 'Turn sound on' : 'Turn sound off', () => { Sound.toggle(); render(); }, '.line'), iHost() ? pick('Sound plays on', 'sound', [['all', 'Every phone'], ['one', 'One device']]) : null, btn('How to play', () => { sheet = 'rules'; render(); }, '.line'), btn('Read the story', openStory, '.line'), iHost() && state.phase !== 'lobby' && state.phase !== 'end' ? btn('Stop this game', () => { sheet = 'stop'; render(); }, '.line') : null],
     stop: () => [h('h2', null, 'Stop this game?'), h('p', null, 'Everyone goes back to the lobby and the roles are thrown away.'), btn('Yes, stop the game', () => { sheet = null; tx({ t: 'lobby' }); }, '.line')],
-    rules: () => [h('h2', null, 'How to play'), h('ol.rules', null, [['Roles', 'Everyone gets a secret card. Pirates know each other. The crew only knows how many there are.'], ['Team', 'The leader picks who sails. Talk it over: who do you trust?'], ['Vote', 'Everyone votes at the same time. A tie is a rejection. If five teams in a row are rejected, the pirates win.'], ['Mission', 'The team plays Help or Sabotage in secret. The crew must play Help. The map shows how many Sabotages the pirates need to sink each ship.'], ['Win', 'Three safe ships and the crew wins. Three sunk ships and the pirates win.'], ['Last strike', 'If the Navigator is on board and the crew wins, the Pirate Captain gets one guess at who it is. A right guess steals the win.']].map(([a, b]) => h('li', null, h('b', null, a + '. '), b)))]
+    rules: () => [h('h2', null, 'How to play'), h('ol.rules', null, [['Roles', 'Everyone gets a secret card. Pirates know each other. The crew only knows how many there are.'], ['Team', 'The leader picks who sails. Talk it over: who do you trust?'], ['Vote', 'Everyone votes at the same time. A tie is a rejection. If five teams in a row are rejected, the pirates win.'], ['Mission', 'The team plays Help or Sabotage in secret. The crew must play Help. The map shows how many Sabotages the pirates need to sink each ship.'], ['Spyglass', 'If the host turned it on: after rounds 2, 3 and 4, its holder secretly sees if one player is Crew or Pirate. That player holds it next.'], ['Win', 'Three safe ships and the crew wins. Three sunk ships and the pirates win.'], ['Last strike', 'If the Navigator is on board and the crew wins, the Pirate Captain gets one guess at who it is. A right guess steals the win.']].map(([a, b]) => h('li', null, h('b', null, a + '. '), b))), h('h2', null, 'Special roles'), h('ul.who', null, Object.entries(WHO).map(([k, t]) => h('li', null, art(k + '.jpg', ''), h('span', null, h('b', null, face(k)), t))))]
   }[sheet]();
   if (sheet === 'story') return h('div.sheet.full', null, h('div.panel.book', { role: 'dialog', 'aria-modal': 'true', 'aria-label': 'The story' }, body));
   return h('div.sheet', { onclick: e => { if (e.target === e.currentTarget) close(); } }, h('div.panel', { role: 'dialog', 'aria-modal': 'true' }, h('div.pbody', null, body), btn(sheet === 'stop' ? 'Keep playing' : 'Close', close)));
@@ -220,10 +233,13 @@ function home() {
       btn('Create a new room', () => tx({ t: 'create', name: name.value }), '.line'),
       h('div.two', null, link('How to play', () => { sheet = 'rules'; $app.append(sheets()); }), link('Show on a TV', () => { if (code.value.trim().length !== 4) return toast('Type the room code first, then open the big screen.'); watching = code.value.toUpperCase(); tx({ t: 'watch', code: watching }); }))));
 }
+const flick = (k, name, text) => h('button.sw', { type: 'button', role: 'switch', 'aria-checked': String(state.opts[k]), onclick: () => tx({ t: 'set', k, v: !state.opts[k] }) }, h('span', null, h('b', null, name), text), h('i'));
 function planCard(p, n) {
   return h('section.plan', null, h('h3', null, `${n < p.n ? 'With' : 'For'} ${p.n} players: ${p.n - p.pirates} crew and ${p.pirates} pirates`),
     h('ol', null, p.sizes.map((k, i) => h('li', null, h('b', null, String(k), svg(MAN)), h('span.cap.sab', null, `${p.needs[i]} sabotage${p.needs[i] > 1 ? 's' : ''}`), h('span.sr', null, ` Mission ${i + 1}: ${k} players sail`)))),
-    h('p.muted', null, 'Players who sail in each round, and the Sabotages the pirates need to win it.'));
+    h('p.muted', null, 'Players who sail in each round, and the Sabotages the pirates need to win it.'),
+    p.on.length ? h('p.cast', null, h('b', null, 'Special roles: '), list(p.on.map(face)) + (state.opts.glass ? ', with the Spyglass' : '')) : state.opts.glass ? h('p.cast', null, h('b', null, 'Extra: '), 'the Spyglass') : null,
+    p.off.length ? h('p.muted', null, p.off.includes('smuggler') && !p.on.includes('lookout') ? 'The Smuggler needs the Lookout.' : `${list(p.off.map(face))} will join when there are more players.`) : null);
 }
 function lobby() {
   const s = state, n = s.players.length, left = s.min - n;
@@ -232,7 +248,9 @@ function lobby() {
     h('div.rowhead', null, h('h2', null, `On board (${n} of ${s.max})`), h('span.muted', null, 'Join in seat order')),
     crew({ tag: p => p.id === s.hostId ? h('span.tag2.done', null, 'Host') : iHost() ? link('Remove', () => tx({ t: 'kick', id: p.id }), { 'aria-label': 'Remove ' + p.name }) : !p.online ? h('span.tag2.wait', null, 'Offline') : null }),
     planCard(s.plan, n),
-    iHost() ? [pick('Roles', 'roles', Object.entries(ROLES).map(([k, r]) => [k, r[0]])), h('p.muted.hint', null, ROLES[s.opts.roles][1]), pick('Time for each step', 'minutes', [1, 2, 3, 5].map(m => [m, m + ' min'])), pick('Sound plays on', 'sound', [['all', 'Every phone'], ['one', 'One device']])] : h('p.muted.hint', null, `${ROLES[s.opts.roles][0]} roles, ${s.opts.minutes} minutes for each step. ${ROLES[s.opts.roles][1]}`)),
+    iHost() ? [h('fieldset.modes', null, h('legend', null, 'Game mode'), Object.entries(ROLES).map(([k, r]) => h('button', { type: 'button', 'aria-pressed': String(s.opts.roles === k), onclick: () => tx({ t: 'set', k: 'roles', v: k }) }, h('b', null, r[0]), h('span', null, r[1])))),
+      s.opts.roles === 'custom' ? h('div.sws', null, h('p.muted', null, 'The Navigator and the Pirate Captain are always in.'), ['lookout', 'smuggler', 'forger', 'stowaway'].map(k => flick(k, face(k), WHO[k]))) : null,
+      h('div.sws', null, flick('glass', 'Spyglass', 'After rounds 2, 3 and 4, one player secretly checks if someone is Crew or Pirate. Best with 7 or more.')), pick('Time for each step', 'minutes', [1, 2, 3, 5].map(m => [m, m + ' min'])), pick('Sound plays on', 'sound', [['all', 'Every phone'], ['one', 'One device']])] : h('p.muted.hint', null, `${ROLES[s.opts.roles][0]} mode, ${s.opts.minutes} minutes for each step. ${ROLES[s.opts.roles][1]}`)),
   h('footer.dock', null, iHost() ? btn(left > 0 ? `Need ${left} more player${left > 1 ? 's' : ''}` : 'Start the voyage', () => tx({ t: 'start' }), '', left > 0) : h('p.center', null, `Waiting for ${P(s.hostId).name} to start.`),
     h('div.tabs', null, link('How to play', () => { sheet = 'rules'; render(); }), link('Read the story', openStory), link('Leave room', () => tx({ t: 'leave' }))))];
 }
@@ -253,6 +271,10 @@ function action() { // [what fills the screen, the main button]
       const flip = (parseInt(me.id, 16) + s.mission) % 2; // sides differ per player, so thumbs give nothing away
       return [[h('h2', null, 'Play your card in secret'), h('p.muted', null, 'Shield your phone. Nobody will know which was yours.'), h('div.choices', null, h('div.pair', null, flip ? [bad, good] : [good, bad]))], waitLine(`${s.done.length} of ${s.team.length} cards are in`)]; }
     case 'missionResult': { const r = s.results[s.results.length - 1]; return [[h('div.result', null, art(r.ok ? 'ship.jpg' : 'wreck.jpg'), h('div', null, h('h2', null, r.ok ? 'Safe landing' : 'The ship went down'), h('p', null, tally(r, s.needs[s.results.length - 1])), h('p.muted', null, 'On board: ' + list(r.team.map(i => P(i).name)))))], canGo() ? btn('Continue', () => tx({ t: 'next' })) : waiting()]; }
+    case 'spyglass': { const who = P(s.holder).name, mine = isMe(s.holder), last = s.looks[s.looks.length - 1];
+      if (mine && s.looked) { const r = me.looks[me.looks.length - 1], n = P(r.id).name; return [[h('h2.center', null, 'What you saw'), h('p.center.muted', null, 'Shield your phone, then press and hold.'), glassCard(n, r.spy), h('p.center', null, `${n} gets the Spyglass next. You can tell the truth, or lie.`)], btn('Hand it over', () => tx({ t: 'handover' }))]; }
+      if (mine) return [[h('h2', null, 'You have the Spyglass'), h('p.muted', null, 'Choose one player. Only you will see if they are Crew or Pirate.'), crew({ sel: guessId, pick: id => { guessId = id; render(); }, can: p => s.canLook.includes(p.id), tag: p => !s.canLook.includes(p.id) && !isMe(p.id) ? tag('.wait', 'Held it', '–') : null })], btn(guessId ? `Look at ${P(guessId).name}` : 'Choose a player', () => { tx({ t: 'look', id: guessId }); guessId = null; }, '', !guessId)];
+      return [[h('h2', null, `${who} has the Spyglass`), h('p.muted', null, s.looked ? `${who} looked at ${P(last.id).name}. Ask what they saw. They may lie.` : `${who} will secretly check one player.`), crew({ sel: s.looked ? last.id : null })], waitLine(s.looked ? 'Waiting for the Spyglass to be handed over' : 'Choosing who to check')]; }
     case 'guess': { const sab = s.players.find(p => p.power === 'saboteur'), mine = me.power === 'saboteur';
       return [[h('h2', null, mine ? 'Who is the Navigator?' : `${sab.name} is the Pirate Captain`), h('p.muted', null, mine ? 'One strike. Find the Navigator and the pirates steal the win.' : me.spy ? 'Pirates, talk it over. Help your Captain find the Navigator.' : 'Three ships landed safely, but the pirates get one last strike. Give nothing away.'),
         crew({ sel: guessId, pick: mine ? id => { guessId = id; render(); } : null, can: p => !p.spy, tag: p => p.spy ? tag('.no', p.power === 'saboteur' ? 'Captain' : 'Pirate', p.power === 'saboteur' ? '★' : '') : null })], mine ? btn(guessId ? `Strike ${P(guessId).name}` : 'Choose a player', () => { tx({ t: 'strike', id: guessId }); guessId = null; }, '.danger', !guessId) : waitLine('The Pirate Captain is choosing')]; }
@@ -260,8 +282,14 @@ function action() { // [what fills the screen, the main button]
   }
 }
 let guessId = null;
+function glassCard(n, spy) { // same hold-to-look rule as the role card
+  const set = v => e => { if (e.type.startsWith('key') && e.key !== ' ' && e.key !== 'Enter') return; e.preventDefault(); if (peek === v) return; peek = v; if (v) Sound.fx('flip', .4); el.classList.toggle('open', v); if (!v && pending) { pending = false; render(); } };
+  const el = h('button.lens' + (spy ? '.spy' : ''), { type: 'button', 'aria-label': 'Hold to see what the Spyglass shows', onpointerdown: set(true), onpointerup: set(false), onpointercancel: set(false), onpointerleave: set(false), onkeydown: set(true), onkeyup: set(false), oncontextmenu: e => e.preventDefault() },
+    h('span.shut', null, art('compass.webp'), 'Hold to look'), h('span.seen2', null, art(spy ? 'wreck.jpg' : 'ship.jpg'), h('span', null, n, h('strong', null, spy ? 'Pirate' : 'Crew'))));
+  return h('div.lensbox', null, el);
+}
 const waitLine = t => h('p.center.muted', null, t);
-const endCrew = () => h('ul.ends', null, state.players.map((p, i) => h('li' + (p.spy ? '.spy' : '') + (p.struck ? '.struck' : ''), { style: `animation-delay:${.2 + i * step()}s` }, art(p.face + '.jpg', face(p.face)), h('b', null, p.name), h('span.r', null, p.power === 'saboteur' ? 'Captain' : p.power ? cap(p.power) : p.spy ? 'Pirate' : 'Crew'))));
+const endCrew = () => h('ul.ends', null, state.players.map((p, i) => h('li' + (p.spy ? '.spy' : '') + (p.struck ? '.struck' : ''), { style: `animation-delay:${.2 + i * step()}s` }, pic(p.face), h('b', null, p.name), h('span.r', null, p.power === 'saboteur' ? 'Captain' : p.power ? cap(p.power) : p.spy ? 'Pirate' : 'Crew'))));
 function gameScreen() {
   const [main, foot] = action(), mid = !['roles', 'end'].includes(state.phase);
   return [bar(), state.phase !== 'roles' ? map() : null, h('main.play.' + state.phase, null, main), h('footer.dock', null, foot,
@@ -278,6 +306,7 @@ function tv() {
     voteResult: () => [s.last.passed ? 'Team approved' : 'Team rejected', `${s.last.yes} approve, ${s.last.no} reject`, crew({ big: 1, tag: voteTag })],
     mission: () => ['The ship is loading', `${s.done.length} of ${s.team.length} cards are in.`, crew({ big: 1, tag: doneTag('Played', s.team) })],
     missionResult: () => [r.ok ? 'Safe landing' : 'The ship went down', tally(r, s.needs[s.results.length - 1]), crew({ big: 1 })],
+    spyglass: () => { const w = P(s.holder).name, l = s.looks[s.looks.length - 1]; return [`${w} has the Spyglass`, s.looked ? `${w} looked at ${P(l.id).name}. The truth, or a lie?` : 'One player will be checked in secret.', crew({ big: 1, sel: s.looked ? l.id : null })]; },
     guess: () => ['The Pirate Captain strikes', `${s.players.find(p => p.power === 'saboteur').name} is hunting the Navigator.`, crew({ big: 1, tag: p => p.spy ? tag('.no', p.power === 'saboteur' ? 'Captain' : 'Pirate', p.power === 'saboteur' ? '★' : '') : null })],
     end: () => [s.winner === 'loyal' ? 'The crew wins' : 'The pirates win', s.why, endCrew()]
   }[s.phase]();

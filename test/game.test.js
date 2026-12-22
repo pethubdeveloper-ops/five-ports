@@ -31,22 +31,23 @@ function secrets(cs, tv, real) { // look at every message every screen ever got
     assert(!('cards' in s), 'mission cards leaked'); if (s.phase === 'vote') assert(!('votes' in s), 'open votes leaked');
     if (!id) { const t = JSON.stringify(s.me || ''); assert.equal(t, '""'); }
     if (me && s.phase !== 'lobby' && s.me.face) {
-      if (!me.spy) assert(!('partners' in s.me), 'spies leaked to loyal');
+      if (!me.spy || me.power === 'stowaway') assert(!('partners' in s.me), 'pirates leaked'); else assert.deepEqual(new Set(s.me.partners), new Set(Object.values(real).filter(p => p.spy && p.id !== id && p.power !== 'stowaway').map(p => p.id)));
+      for (const l of s.me.looks || []) { assert(s.looks.some(x => x.by === id && x.id === l.id), 'saw without looking'); assert.equal(l.spy, real[l.id].spy); }
       if (me.power !== 'navigator' && me.power !== 'lookout') assert(!('sees' in s.me), 'sight leaked');
-      if (me.power === 'navigator') assert.deepEqual(new Set(s.me.sees), new Set(Object.values(real).filter(p => p.spy).map(p => p.id)));
+      if (me.power === 'navigator') assert.deepEqual(new Set(s.me.sees), new Set(Object.values(real).filter(p => p.spy && p.power !== 'forger').map(p => p.id)));
       if (me.power === 'lookout') assert.deepEqual(new Set(s.me.sees), new Set(Object.values(real).filter(p => ['navigator', 'smuggler'].includes(p.power)).map(p => p.id)));
     }
   }
 }
 (async () => {
-  let games = 0, strikes = 0, stolen = 0; const wins = { loyal: 0, spies: 0 };
+  let looks = 0, games = 0, strikes = 0, stolen = 0; const wins = { loyal: 0, spies: 0 };
   await serve(5099, {}, async () => {
-    for (const roles of ['simple', 'navigator', 'full']) for (const n of [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]) {
-      const { cs, tv, code } = await crew(n, roles); const by = id => cs.find(c => c.s.me.id === id);
+    for (const roles of ['simple', 'navigator', 'full', 'shadows', 'custom']) for (const n of [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]) {
+      const { cs, tv, code } = await crew(n, roles); const glass = ['full', 'custom'].includes(roles); if (glass) cs[0].tx({ t: 'set', k: 'glass', v: true }); if (roles === 'custom') { cs[0].tx({ t: 'set', k: 'lookout', v: false }); cs[0].tx({ t: 'set', k: 'smuggler', v: true }); cs[0].tx({ t: 'set', k: 'stowaway', v: true }); cs[0].tx({ t: 'set', k: 'roles', v: 'boss' }); await until(() => tv.s.opts.stowaway, 'custom'); } const by = id => cs.find(c => c.s.me.id === id);
       cs[1].tx({ t: 'start' }); cs[0].tx({ t: 'start' }); await until(() => cs.every(c => c.s.phase === 'roles'), 'roles');
       const real = {}; cs.forEach(c => { real[c.s.me.id] = { ...c.s.me }; }); const spies = cs.filter(c => c.s.me.spy), powers = cs.map(c => c.s.me.power).filter(Boolean).sort();
-      assert.equal(spies.length, PLAN[n][0]); assert(new Set(cs.map(c => c.s.me.face)).size >= Math.min(n, 9)); for (const f of ['navigator', 'saboteur', 'lookout', 'smuggler']) assert(cs.filter(c => c.s.me.face === f).length < 2, 'special portraits never repeat');
-      assert.deepEqual(powers, { simple: [], navigator: ['navigator', 'saboteur'], full: ['lookout', 'navigator', 'saboteur', 'smuggler'] }[roles]);
+      assert.equal(spies.length, PLAN[n][0]); for (const c of cs) assert.equal(c.s.me.power || null, ['navigator', 'saboteur', 'lookout', 'smuggler', 'forger', 'stowaway'].includes(c.s.me.face) ? c.s.me.face : null, 'special portrait means special role');
+      assert.deepEqual(powers, { simple: [], navigator: ['navigator', 'saboteur'], full: ['lookout', 'navigator', 'saboteur', 'smuggler'], shadows: ['navigator', 'lookout', ...['saboteur', 'forger', 'smuggler', 'stowaway'].slice(0, PLAN[n][0])].sort(), custom: ['navigator', ...['saboteur', 'forger', 'stowaway'].slice(0, PLAN[n][0])].sort() }[roles]);
       assert(cs[0].s.left > 290000 && cs[0].s.left <= 300000, 'five minute clock');
       cs.forEach(c => c.tx({ t: 'ready' })); await until(() => cs.every(c => c.s.phase === 'pick'), 'pick'); let dropped = false;
       for (let guard = 0; guard < 60 && !['end', 'guess'].includes(cs[0].s.phase); guard++) {
@@ -58,6 +59,8 @@ function secrets(cs, tv, real) { // look at every message every screen ever got
         const m = cs[0].s.mission, on = team.map(by); let fails = 0; const loyal = on.find(c => !c.s.me.spy); if (loyal) { const k = loyal.oops.length; loyal.tx({ t: 'play', success: false }); await until(() => loyal.oops.length > k, 'loyal fail refused'); }
         on.forEach(c => { const f = c.s.me.spy && Math.random() < .5; if (f) fails++; c.tx({ t: 'play', success: !f }); }); await until(() => cs.every(c => c.s.phase === 'missionResult'), 'mission result'); const r = cs[0].s.results[m];
         assert.equal(r.fails, fails); assert.equal(r.ok, fails < PLAN[n][2][m]); cs[0].tx({ t: 'next' }); await until(() => cs.every(c => c.s.phase !== 'missionResult'), 'next mission');
+        if (cs[0].s.phase === 'spyglass') { looks++; assert(glass && m >= 1); const s2 = cs[0].s, h = by(s2.holder), no = cs.find(c => c !== h), k = no.oops.length; no.tx({ t: 'look', id: s2.canLook[0] }); await until(() => no.oops.length > k, 'only the holder looks'); assert(!s2.canLook.includes(s2.holder)); const t2 = s2.canLook[rnd(s2.canLook.length)]; h.tx({ t: 'look', id: t2 }); await until(() => cs.every(c => c.s.looked), 'looked'); assert.equal(h.s.me.looks.at(-1).spy, real[t2].spy); h.tx({ t: 'handover' }); await until(() => cs.every(c => c.s.phase === 'pick'), 'glass handed over'); assert.equal(cs[0].s.holder, t2); }
+        else if (glass && m >= 1) assert(['end', 'guess'].includes(cs[0].s.phase), 'spyglass skipped');
       }
       if (cs[0].s.phase === 'guess') {
         strikes++; assert.notEqual(roles, 'simple'); const sab = cs.find(c => c.s.me.power === 'saboteur'), wrong = cs.find(c => c !== sab), k = wrong.oops.length; wrong.tx({ t: 'strike', id: sab.s.me.id }); await until(() => wrong.oops.length > k, 'only the saboteur strikes');
@@ -70,10 +73,10 @@ function secrets(cs, tv, real) { // look at every message every screen ever got
   // nobody touches anything: the clocks must carry the game to an end by themselves (5 minutes pass in 0.3 s)
   let idle = 0;
   await serve(5098, { CLOCK_SPEED: .001 }, async () => {
-    for (const n of [5, 12, 20]) for (const roles of ['simple', 'navigator']) {
-      const { cs, tv } = await crew(n, roles); cs[0].tx({ t: 'start' }); await until(() => cs[0].s.phase !== 'lobby' && cs[0].s.me.face, 'started'); await until(() => cs.every(c => c.s.phase === 'end'), 'idle game ends', 30000);
+    for (const n of [5, 12, 20]) for (const roles of ['simple', 'shadows']) {
+      const { cs, tv } = await crew(n, roles); cs[0].tx({ t: 'set', k: 'glass', v: true }); cs[0].tx({ t: 'start' }); await until(() => cs[0].s.phase !== 'lobby' && cs[0].s.me.face, 'started'); await until(() => cs.every(c => c.s.phase === 'end'), 'idle game ends', 30000);
       assert.equal(cs[0].s.winner, 'loyal'); assert.equal(cs[0].s.results.length, 3); assert(cs[0].raw.some(s => /filled at random/.test(s.notice || ''))); idle++; [...cs, tv].forEach(c => c.ws.close());
     }
   });
-  console.log(`PASS: ${games} full games (${wins.loyal} crew wins, ${wins.spies} pirate wins, ${stolen} of ${strikes} last strikes hit), ${idle} idle games finished by the clock, no secrets leaked.`);
+  console.log(`PASS: ${games} full games (${wins.loyal} crew wins, ${wins.spies} pirate wins, ${stolen} of ${strikes} last strikes hit, ${looks} Spyglass looks), ${idle} idle games finished by the clock, no secrets leaked.`);
 })().catch(e => { console.error('FAIL', e); process.exit(1); });
