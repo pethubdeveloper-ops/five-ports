@@ -27,6 +27,8 @@ If phones cannot connect, allow Node.js through the Windows firewall on private 
 2. Windows: double-click `play-online-windows.bat`. The first time, it installs Cloudflare Tunnel (`cloudflared`) with winget. Mac: run `brew install cloudflared`, `npm install`, then `npm run online`.
 3. Send the `trycloudflare.com` link to your friends, or let them scan the QR code in the lobby.
 
+If the browser shows Cloudflare error 1033, the laptop is not connected to Cloudflare yet. Wait a few seconds and refresh. If it stays, use a phone hotspot or turn off any VPN, then start again.
+
 The link is new each time and works only while the laptop is on and the window is open. It is a free Cloudflare testing service with no uptime promise. If winget is missing, download `cloudflared` for Windows from Cloudflare's downloads page, rename it `cloudflared.exe` and put it in this folder.
 
 ## Permanent link
