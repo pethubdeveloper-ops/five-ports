@@ -1,64 +1,77 @@
-// Plays many full games over real connections and checks that no screen is ever sent a secret it should not have.
+// Plays many full games over real connections and checks the rules, the clocks, and that no screen is ever sent a secret it should not have.
 const assert = require('assert'), { spawn } = require('child_process'), path = require('path'), WebSocket = require('ws');
-const PORT = 5099, U = `ws://127.0.0.1:${PORT}/ws`, sleep = ms => new Promise(r => setTimeout(r, ms));
+const sleep = ms => new Promise(r => setTimeout(r, ms)), rnd = n => Math.floor(Math.random() * n);
+let URL_;
 class C {
   constructor() { this.oops = []; this.raw = []; }
-  open() { return new Promise((ok, no) => { this.ws = new WebSocket(U); this.ws.on('open', ok); this.ws.on('error', no); this.ws.on('message', b => { const m = JSON.parse(b); if (m.t === 'state') { this.s = m.s; this.raw.push(m.s); } if (m.t === 'seat') this.seat = m; if (m.t === 'oops') this.oops.push(m.msg); if (m.t === 'gone') this.gone = true; }); }); }
+  open() { return new Promise((ok, no) => { this.ws = new WebSocket(URL_); this.ws.on('open', ok); this.ws.on('error', no); this.ws.on('message', b => { const m = JSON.parse(b); if (m.t === 'state') { this.s = m.s; this.raw.push(m.s); } if (m.t === 'seat') this.seat = m; if (m.t === 'oops') this.oops.push(m.msg); if (m.t === 'gone') this.gone = true; }); }); }
   tx(m) { this.ws.send(JSON.stringify(m)); }
 }
-async function until(f, why) { for (let i = 0; i < 400; i++) { if (f()) return; await sleep(5); } throw new Error('timed out: ' + why); }
-(async () => {
-  const srv = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, PORT, MSG_BUDGET: 100000 }, stdio: 'inherit' });
-  try {
-    await sleep(700); let games = 0; const wins = { loyal: 0, spies: 0 };
-    for (const n of [5, 6, 7, 8, 9, 10, 10, 5, 7, 10]) {
-      const cs = []; for (let i = 0; i < n; i++) { const c = new C(); await c.open(); cs.push(c); }
-      cs[0].tx({ t: 'create', name: 'P0' }); await until(() => cs[0].s, 'create'); const code = cs[0].s.code;
-      for (let i = 1; i < n; i++) { cs[i].tx({ t: 'join', code: code.toLowerCase(), name: 'P' + i }); await until(() => cs[i].s, 'join'); }
-      const tv = new C(); await tv.open(); tv.tx({ t: 'watch', code }); await until(() => tv.s, 'watch');
-      cs[1].tx({ t: 'start' }); await until(() => cs[1].oops.length, 'non-host refused');
-      cs[0].tx({ t: 'start' }); await until(() => cs.every(c => c.s.phase === 'roles'), 'roles');
-      const spies = cs.filter(c => c.s.me.spy); assert.equal(spies.length, { 5: 2, 6: 2, 7: 3, 8: 3, 9: 3, 10: 4 }[n]);
-      assert.equal(new Set(cs.map(c => c.s.me.face)).size, n);
-      spies.forEach(c => assert.deepEqual(new Set([c.s.me.id, ...c.s.me.partners]), new Set(spies.map(x => x.s.me.id))));
-      cs.forEach(c => c.tx({ t: 'ready' })); await until(() => cs.every(c => c.s.phase === 'pick'), 'pick');
-      let dropped = false;
-      for (let guard = 0; guard < 60 && cs[0].s.phase !== 'end'; guard++) {
-        const by = id => cs.find(c => c.s.me.id === id), s = cs[0].s, lead = by(s.leaderId), size = s.sizes[s.mission];
-        const other = cs.find(c => c !== lead); other.tx({ t: 'toggle', id: s.players[0].id });
-        const team = s.players.map(p => p.id).sort(() => Math.random() - .5).slice(0, size);
-        team.forEach(id => lead.tx({ t: 'toggle', id })); await until(() => cs[0].s.team.length === size, 'team');
-        lead.tx({ t: 'propose' }); await until(() => cs.every(c => c.s.phase === 'vote'), 'vote');
-        cs[0].tx({ t: 'vote', yes: true }); await until(() => tv.s.done && tv.s.done.length === 1, 'one vote');
-        assert(!('votes' in tv.s) && cs.slice(1).every(c => !('votes' in c.s) && !('voted' in c.s.me)), 'open votes leaked');
-        cs.slice(1).forEach(c => c.tx({ t: 'vote', yes: Math.random() < .6 })); await until(() => cs.every(c => c.s.phase === 'voteResult'), 'votes in');
-        const passed = cs[0].s.last.passed; assert.equal(passed, cs[0].s.last.yes * 2 > n);
-        cs[0].tx({ t: 'next' }); await until(() => cs.every(c => c.s.phase !== 'voteResult'), 'after vote');
-        if (!passed) continue;
-        if (!dropped) { // one phone drops mid-game and comes back with the same role
-          dropped = true; const c = cs[2], role = [c.s.me.id, c.s.me.face, c.s.me.spy], seat = c.seat; c.ws.close();
-          await until(() => tv.s.players.some(p => !p.online), 'offline shown'); await c.open(); c.s = null; c.tx({ t: 'resume', code: seat.code, token: seat.token }); await until(() => c.s, 'resume');
-          assert.deepEqual([c.s.me.id, c.s.me.face, c.s.me.spy], role);
-        }
-        const m = cs[0].s.mission, crew = team.map(by); let fails = 0;
-        const loyal = crew.find(c => !c.s.me.spy); if (loyal) { const k = loyal.oops.length; loyal.tx({ t: 'play', success: false }); await until(() => loyal.oops.length > k, 'loyal fail refused'); }
-        crew.forEach(c => { const f = c.s.me.spy && Math.random() < .7; if (f) fails++; c.tx({ t: 'play', success: !f }); });
-        await until(() => cs.every(c => c.s.phase === 'missionResult'), 'mission result'); const r = cs[0].s.results[m];
-        assert.equal(r.fails, fails); assert.equal(r.ok, fails < (m === 3 && n >= 7 ? 2 : 1));
-        cs[0].tx({ t: 'next' }); await until(() => cs.every(c => c.s.phase !== 'missionResult'), 'next mission');
-      }
-      await until(() => cs[0].s.phase === 'end', 'end'); wins[cs[0].s.winner]++; games++;
-      // secrecy: look at every message every screen ever got
-      for (const c of [...cs, tv]) for (const s of c.raw) if (s.phase !== 'end') {
-        assert(s.players.every(p => !('spy' in p) && !('face' in p) && !('token' in p)), 'role leaked');
-        if (s.me && s.me.spy === false) assert(!('partners' in s.me), 'spies leaked to loyal');
-        assert(!('cards' in s), 'mission cards leaked');
-        if (!s.me) assert(!JSON.stringify(s).includes('"spy"'), 'big screen got a secret');
-      }
-      cs[0].tx({ t: 'lobby' }); await until(() => cs.every(c => c.s.phase === 'lobby'), 'lobby again');
-      const thief = new C(); await thief.open(); thief.tx({ t: 'resume', code, token: cs[1].s.me.id }); await until(() => thief.gone, 'fake seat refused');
-      [...cs, tv, thief].forEach(c => c.ws.close());
+async function until(f, why, ms = 6000) { const t = Date.now(); while (Date.now() - t < ms) { if (f()) return; await sleep(4); } throw new Error('timed out: ' + why); }
+async function serve(port, env, body) {
+  URL_ = `ws://127.0.0.1:${port}/ws`; const srv = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, PORT: port, MSG_BUDGET: 1e6, ...env }, stdio: ['ignore', 'ignore', 'inherit'] });
+  try { await sleep(700); await body(); } finally { srv.kill(); }
+}
+async function crew(n, roles) {
+  const cs = []; for (let i = 0; i < n; i++) { const c = new C(); await c.open(); cs.push(c); }
+  cs[0].tx({ t: 'create', name: 'P0' }); await until(() => cs[0].s, 'create'); const code = cs[0].s.code;
+  for (let i = 1; i < n; i++) { cs[i].tx({ t: 'join', code: code.toLowerCase(), name: 'P' + i }); await until(() => cs[i].s, 'join'); }
+  const tv = new C(); await tv.open(); tv.tx({ t: 'watch', code }); await until(() => tv.s, 'watch');
+  cs[1].tx({ t: 'set', k: 'roles', v: 'simple' }); await until(() => cs[1].oops.length, 'only the host changes options');
+  cs[0].tx({ t: 'set', k: 'roles', v: roles }); await until(() => tv.s.opts.roles === roles, 'options');
+  return { cs, tv, code };
+}
+function secrets(cs, tv, real) { // look at every message every screen ever got
+  for (const c of [...cs, tv]) for (const s of c.raw) if (s.phase !== 'end') {
+    const id = s.me && s.me.id, me = id && real[id];
+    for (const p of s.players) { assert(!('token' in p) && !('face' in p), 'face leaked'); if (s.phase !== 'guess') assert(!('spy' in p) && !('power' in p), 'role leaked'); else assert(!('spy' in p) || real[p.id].spy, 'wrong reveal'); }
+    if (s.phase === 'guess') assert(!s.players.some(p => p.power === 'navigator'), 'navigator leaked');
+    assert(!('cards' in s), 'mission cards leaked'); if (s.phase === 'vote') assert(!('votes' in s), 'open votes leaked');
+    if (!id) { const t = JSON.stringify(s.me || ''); assert.equal(t, '""'); }
+    if (me && s.phase !== 'lobby' && s.me.face) {
+      if (!me.spy) assert(!('partners' in s.me), 'spies leaked to loyal');
+      if (me.power !== 'navigator' && me.power !== 'lookout') assert(!('sees' in s.me), 'sight leaked');
+      if (me.power === 'navigator') assert.deepEqual(new Set(s.me.sees), new Set(Object.values(real).filter(p => p.spy).map(p => p.id)));
+      if (me.power === 'lookout') assert.deepEqual(new Set(s.me.sees), new Set(Object.values(real).filter(p => ['navigator', 'smuggler'].includes(p.power)).map(p => p.id)));
     }
-    console.log(`PASS: ${games} full games, ${wins.loyal} loyal wins, ${wins.spies} spy wins, no secrets leaked.`);
-  } finally { srv.kill(); }
+  }
+}
+(async () => {
+  let games = 0, strikes = 0, stolen = 0; const wins = { loyal: 0, spies: 0 };
+  await serve(5099, {}, async () => {
+    for (const roles of ['simple', 'navigator', 'full']) for (const n of [5, 6, 7, 8, 9, 10, 5, 7, 10, 6]) {
+      const { cs, tv, code } = await crew(n, roles); const by = id => cs.find(c => c.s.me.id === id);
+      cs[1].tx({ t: 'start' }); cs[0].tx({ t: 'start' }); await until(() => cs.every(c => c.s.phase === 'roles'), 'roles');
+      const real = {}; cs.forEach(c => { real[c.s.me.id] = { ...c.s.me }; }); const spies = cs.filter(c => c.s.me.spy), powers = cs.map(c => c.s.me.power).filter(Boolean).sort();
+      assert.equal(spies.length, { 5: 2, 6: 2, 7: 3, 8: 3, 9: 3, 10: 4 }[n]); assert.equal(new Set(cs.map(c => c.s.me.face)).size, n);
+      assert.deepEqual(powers, { simple: [], navigator: ['navigator', 'saboteur'], full: ['lookout', 'navigator', 'saboteur', 'smuggler'] }[roles]);
+      assert(cs[0].s.left > 290000 && cs[0].s.left <= 300000, 'five minute clock');
+      cs.forEach(c => c.tx({ t: 'ready' })); await until(() => cs.every(c => c.s.phase === 'pick'), 'pick'); let dropped = false;
+      for (let guard = 0; guard < 60 && !['end', 'guess'].includes(cs[0].s.phase); guard++) {
+        const s = cs[0].s, lead = by(s.leaderId), size = s.sizes[s.mission], other = cs.find(c => c !== lead); other.tx({ t: 'toggle', id: s.players[0].id });
+        const team = s.players.map(p => p.id).sort(() => Math.random() - .5).slice(0, size); team.forEach(id => lead.tx({ t: 'toggle', id })); await until(() => cs[0].s.team.length === size, 'team');
+        lead.tx({ t: 'propose' }); await until(() => cs.every(c => c.s.phase === 'vote'), 'vote'); cs.forEach(c => c.tx({ t: 'vote', yes: Math.random() < .72 })); await until(() => cs.every(c => c.s.phase === 'voteResult'), 'all voted: moves on at once');
+        const passed = cs[0].s.last.passed; assert.equal(passed, cs[0].s.last.yes * 2 > n); cs[0].tx({ t: 'next' }); await until(() => cs.every(c => c.s.phase !== 'voteResult'), 'after vote'); if (!passed) continue;
+        if (!dropped) { dropped = true; const c = cs[2], was = JSON.stringify(c.s.me), seat = c.seat; c.ws.close(); await until(() => tv.s.players.some(p => !p.online), 'offline shown'); await c.open(); c.s = null; c.tx({ t: 'resume', code: seat.code, token: seat.token }); await until(() => c.s, 'resume'); assert.equal(JSON.stringify(c.s.me), was); }
+        const m = cs[0].s.mission, on = team.map(by); let fails = 0; const loyal = on.find(c => !c.s.me.spy); if (loyal) { const k = loyal.oops.length; loyal.tx({ t: 'play', success: false }); await until(() => loyal.oops.length > k, 'loyal fail refused'); }
+        on.forEach(c => { const f = c.s.me.spy && Math.random() < .5; if (f) fails++; c.tx({ t: 'play', success: !f }); }); await until(() => cs.every(c => c.s.phase === 'missionResult'), 'mission result'); const r = cs[0].s.results[m];
+        assert.equal(r.fails, fails); assert.equal(r.ok, fails < (m === 3 && n >= 7 ? 2 : 1)); cs[0].tx({ t: 'next' }); await until(() => cs.every(c => c.s.phase !== 'missionResult'), 'next mission');
+      }
+      if (cs[0].s.phase === 'guess') {
+        strikes++; assert.notEqual(roles, 'simple'); const sab = cs.find(c => c.s.me.power === 'saboteur'), wrong = cs.find(c => c !== sab), k = wrong.oops.length; wrong.tx({ t: 'strike', id: sab.s.me.id }); await until(() => wrong.oops.length > k, 'only the saboteur strikes');
+        const pool = cs.filter(c => !c.s.me.spy), t = pool[rnd(pool.length)]; sab.tx({ t: 'strike', id: t.s.me.id }); await until(() => cs.every(c => c.s.phase === 'end'), 'strike lands'); const hit = real[t.s.me.id].power === 'navigator'; if (hit) stolen++; assert.equal(cs[0].s.winner, hit ? 'spies' : 'loyal');
+      }
+      await until(() => cs.every(c => c.s.phase === 'end') && tv.s.phase === 'end', 'end'); wins[cs[0].s.winner]++; games++; secrets(cs, tv, real);
+      cs[0].tx({ t: 'lobby' }); await until(() => cs.every(c => c.s.phase === 'lobby'), 'lobby again'); const thief = new C(); await thief.open(); thief.tx({ t: 'resume', code, token: cs[1].s.me.id }); await until(() => thief.gone, 'fake seat refused'); [...cs, tv, thief].forEach(c => c.ws.close());
+    }
+  });
+  // nobody touches anything: the clocks must carry the game to an end by themselves (5 minutes pass in 0.3 s)
+  let idle = 0;
+  await serve(5098, { CLOCK_SPEED: .001 }, async () => {
+    for (const n of [5, 8, 10]) for (const roles of ['simple', 'navigator']) {
+      const { cs, tv } = await crew(n, roles); cs[0].tx({ t: 'start' }); await until(() => cs[0].s.phase !== 'lobby' && cs[0].s.me.face, 'started'); await until(() => cs.every(c => c.s.phase === 'end'), 'idle game ends', 30000);
+      assert.equal(cs[0].s.winner, 'loyal'); assert.equal(cs[0].s.results.length, 3); assert(cs[0].raw.some(s => /filled at random/.test(s.notice || ''))); idle++; [...cs, tv].forEach(c => c.ws.close());
+    }
+  });
+  console.log(`PASS: ${games} full games (${wins.loyal} loyal wins, ${wins.spies} spy wins, ${stolen} of ${strikes} last strikes hit), ${idle} idle games finished by the clock, no secrets leaked.`);
 })().catch(e => { console.error('FAIL', e); process.exit(1); });

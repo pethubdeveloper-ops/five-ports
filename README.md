@@ -11,7 +11,13 @@ Needs Node 18 or newer.
 
 Then open http://localhost:5000. The port can be changed with the `PORT` environment variable.
 
-`npm test` plays ten full games with simulated players and checks that no screen ever receives a secret it should not have.
+`npm test` plays 36 full games with simulated players, six of them with players who never respond, and checks that no screen ever receives a secret it should not have.
+
+## What the host can set
+
+- **Roles.** Simple (loyal and spies only), Navigator (the Navigator knows the spies, and the Saboteur gets one strike at the end) or Full crew (adds the Lookout and the Smuggler).
+- **Time for each step.** 1, 2, 3 or 5 minutes. The game moves on as soon as everyone has answered. If time runs out, the crew is filled at random, a missing vote counts as Approve, and a missing mission card counts as Success.
+- **Sound.** On every phone, or on one device only for playing in the same room.
 
 ## Play in the same room (free)
 
@@ -42,6 +48,8 @@ Any Node.js host that runs one always-on server works, such as a Render web serv
 | `game.js` | All rules and secrets. `view()` decides what each screen may know. |
 | `server.js` | Web server, rooms, live connections, QR codes |
 | `public/app.js` | Phone and big-screen interface |
+| `public/scene.js` | The painted sea, the safe landing and the sinking |
+| `public/sound.js` | Music and sound effects |
 | `public/style.css` | Look and layout |
 
 ## Good to know
@@ -53,3 +61,5 @@ Any Node.js host that runs one always-on server works, such as a Render web serv
 - Big screen: open the site on a TV or laptop, type the room code and choose "Show the map on a TV or laptop".
 
 Fonts: Cabin and Libre Caslon Text, both under the SIL Open Font License (see `public/fonts`).
+
+Music: original tunes written for this game, played with the FluidR3 GM sound bank by Frank Wen (MIT License, see `public/sound/FluidR3-LICENSE.txt`).

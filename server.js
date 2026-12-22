@@ -9,7 +9,7 @@ const PUB = path.join(__dirname, 'public');
 const LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ'; // no I or O, easier to read out
 const BUDGET = Number(process.env.MSG_BUDGET) || 80; // messages per connection per 20 seconds
 const MAX_ROOMS = 500, IDLE_MS = 3 * 60 * 60 * 1000;
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.txt': 'text/plain; charset=utf-8', '.webmanifest': 'application/manifest+json' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.mp3': 'audio/mpeg', '.txt': 'text/plain; charset=utf-8', '.webmanifest': 'application/manifest+json' };
 
 // This computer's Wi-Fi addresses, so phones can reach a game that runs on a laptop.
 const lan = () => Object.values(os.networkInterfaces()).flat().filter(i => i && i.family === 'IPv4' && !i.internal && !i.address.startsWith('169.254.')).map(i => i.address)
@@ -44,7 +44,7 @@ const server = http.createServer(async (req, res) => {
     const ext = path.extname(file);
     res.writeHead(200, {
       'Content-Type': TYPES[ext] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
-      'Cache-Control': /\.(jpg|webp|woff2)$/.test(ext) ? 'public, max-age=86400' : 'no-cache'
+      'Cache-Control': /\.(jpg|webp|woff2|mp3)$/.test(ext) ? 'public, max-age=86400' : 'no-cache'
     });
     res.end(req.method === 'HEAD' ? undefined : data);
   });
@@ -56,7 +56,8 @@ const send = (ws, m) => { if (ws.readyState === 1) ws.send(JSON.stringify(m)); }
 function push(room) {
   room.game.touched = Date.now();
   const on = new Set([...room.socks].map(s => s.pid).filter(Boolean));
-  for (const s of room.socks) send(s, { t: 'state', s: room.game.view(s.pid, id => on.has(id)) });
+  const screens = [...room.socks].some(s => !s.pid);
+  for (const s of room.socks) send(s, { t: 'state', s: { ...room.game.view(s.pid, id => on.has(id)), screens } });
 }
 function detach(ws) {
   const r = ws.room; if (!r) return;
@@ -101,6 +102,8 @@ function act(ws, m) {
   const g = room.game;
   if (Object.hasOwn(inRoom, m.t)) inRoom[m.t](g).call(g, id);
   else if (m.t === 'toggle') g.toggle(id, m.id);
+  else if (m.t === 'strike') g.strike(id, m.id);
+  else if (m.t === 'set') g.set(id, m.k, m.v);
   else if (m.t === 'vote') g.vote(id, m.yes);
   else if (m.t === 'play') g.play(id, m.success);
   else if (m.t === 'leave' || m.t === 'kick') {
@@ -127,6 +130,17 @@ wss.on('connection', ws => {
   });
   ws.on('close', () => detach(ws));
 });
+// The clocks. They wait while nobody is connected.
+Game.speed = Number(process.env.CLOCK_SPEED) || 1;
+setInterval(() => {
+  const now = Date.now();
+  for (const r of rooms.values()) {
+    if (!r.game.deadline || r.game.deadline > now) continue;
+    if (![...r.socks].some(s => s.pid)) { r.game.deadline = now + 20000; continue; }
+    try { r.game.expire(); } catch (e) { console.error(e); r.game.deadline = now + 60000; }
+    push(r);
+  }
+}, 300).unref();
 setInterval(() => { for (const ws of wss.clients) { if (!ws.alive) { ws.terminate(); continue; } ws.alive = false; ws.budget = BUDGET; ws.ping(); } }, 20000).unref();
 setInterval(() => { for (const [c, r] of rooms) if (!r.socks.size && Date.now() - r.game.touched > IDLE_MS) rooms.delete(c); }, 600000).unref();
 

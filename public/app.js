@@ -1,11 +1,11 @@
 'use strict';
-const $app = document.getElementById('app'), $toast = document.getElementById('toast');
+const $ = id => document.getElementById(id), $app = $('app'), $toast = $('toast'), $cine = $('cine'), $sea = $('sea');
 const KEY = 'fiveports-seat';
-let ws, state = null, watching = null, online = false, peek = false, tries = 0, toastTimer, confirmLobby = false, openLog = false, lastKey = '';
+let ws, state = null, watching = null, online = false, peek = false, tries = 0, toastTimer, sheet = null, lastKey = '', pending = false;
+let endsAt = 0, lastNotice = 0, cine = null, seenResult = null, lastTick = 0, wake = null;
 let seat = load();
-const params = new URLSearchParams(location.search);
-const roomParam = (params.get('room') || '').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4);
-const screenParam = (params.get('screen') || '').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4);
+const params = new URLSearchParams(location.search), four = k => (params.get(k) || '').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4);
+const roomParam = four('room'), screenParam = four('screen');
 if (screenParam) watching = screenParam;
 
 function load() { try { return JSON.parse(localStorage.getItem(KEY)); } catch { return null; } }
@@ -13,18 +13,21 @@ function save(s) { seat = s; try { s ? localStorage.setItem(KEY, JSON.stringify(
 
 // h('div.a', {onclick}, child...) builds elements. Text always goes in as text, so names can't inject HTML.
 function h(tag, attrs, ...kids) {
-  const [t, ...cls] = tag.split('.'); const e = document.createElement(t);
+  const [t, ...cls] = tag.split('.'), e = document.createElement(t);
   if (cls.length) e.className = cls.join(' ');
   for (const k in attrs || {}) { const v = attrs[k]; if (v == null || v === false) continue; if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else e.setAttribute(k, v === true ? '' : v); }
-  for (const c of kids.flat(3)) if (c != null && c !== false) e.append(c);
+  for (const c of kids.flat(4)) if (c != null && c !== false) e.append(c);
   return e;
 }
 const art = (n, alt = '', x = {}) => h('img', { src: `art/${n}`, alt, draggable: 'false', ...x });
 const btn = (label, on, cls = '', dis = false) => h('button.btn' + cls, { type: 'button', onclick: on, disabled: dis }, label);
+const link = (label, on, x = {}) => h('button.textbtn', { type: 'button', onclick: on, ...x }, label);
 const cap = s => s[0].toUpperCase() + s.slice(1);
 const list = a => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1];
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const buzz = p => { try { if (navigator.vibrate) navigator.vibrate(p); } catch {} };
 
-function toast(m) { $toast.textContent = m; $toast.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => $toast.classList.remove('show'), 3500); }
+function toast(m) { $toast.textContent = m; $toast.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => $toast.classList.remove('show'), 4200); }
 function tx(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); else toast('Reconnecting. Try again in a moment.'); }
 
 function connect() {
@@ -37,73 +40,141 @@ function connect() {
   };
   ws.onmessage = ev => {
     const m = JSON.parse(ev.data);
-    if (m.t === 'state') { state = m.s; render(); }
+    if (m.t === 'state') take(m.s);
     else if (m.t === 'seat') { save({ code: m.code, token: m.token }); history.replaceState(null, '', '/?room=' + m.code); }
-    else if (m.t === 'gone') { save(null); state = null; watching = null; history.replaceState(null, '', '/'); render(); }
+    else if (m.t === 'gone') { save(null); state = null; watching = null; sheet = null; history.replaceState(null, '', '/'); render(); }
     else if (m.t === 'oops') { toast(m.msg); if (watching && !state) { watching = null; render(); } }
   };
   ws.onclose = () => { online = false; render(); setTimeout(connect, Math.min(8000, 500 * 2 ** tries++)); };
 }
-function hideCard() { if (!peek) return; peek = false; pending = false; render(); }
-document.addEventListener('visibilitychange', () => { if (document.hidden) hideCard(); });
-window.addEventListener('blur', hideCard);
-['pointerup', 'pointercancel'].forEach(e => window.addEventListener(e, hideCard));
+function take(s) {
+  const first = !state, was = state && state.phase, old = state; state = s;
+  endsAt = s.left == null ? 0 : performance.now() + s.left;
+  if (s.notice && s.noticeId !== lastNotice && !first) toast(s.notice);
+  lastNotice = s.noticeId;
+  Sound.allow(s.opts.sound === 'all' || (s.me ? s.me.id === s.hostId && !s.screens : true));
+  if (s.phase === 'lobby') seenResult = null;
+  const id = s.results ? s.results.length : 0;
+  if (first) seenResult = id; // joined or came back late: do not replay old missions
+  else if (s.phase === 'missionResult' && id > (seenResult || 0)) { seenResult = id; playMission(s); }
+  if (!first && was !== s.phase) cues(s, old);
+  Sound.music(['vote', 'voteResult', 'mission', 'guess'].includes(s.phase) || (s.phase === 'missionResult' && !cine) ? 'tense' : 'jig');
+  render();
+}
+function cues(s) {
+  if (s.phase === 'roles') { Sound.fx('bell', .7); buzz(60); }
+  if (s.phase === 'pick' && s.me && s.me.id === s.leaderId) { Sound.fx('bell', .7); buzz([60, 60, 60]); }
+  if (s.phase === 'vote') { Sound.fx('swoosh', .6); buzz(50); }
+  if (s.phase === 'voteResult') { s.players.forEach((p, i) => Sound.fx('stamp', .5, .15 + i * .11)); Sound.fx(s.last.passed ? 'gold' : 'crack', .5, .3 + s.players.length * .11); }
+  if (s.phase === 'mission') { Sound.fx('creak', .7); if (s.me && s.team.includes(s.me.id)) buzz([80, 60, 80]); }
+  if (s.phase === 'guess') Sound.fx('thunder', .7);
+  if (s.phase === 'end' && !cine) finale();
+}
+function finale() { Sound.sting(state.winner === 'loyal' ? 'win' : 'lose'); }
+
+/* ---------- the mission film ---------- */
+async function playMission(s) {
+  const r = s.results[s.results.length - 1], n = r.team.length, me = cine = { skip: null }; peek = false; sheet = null;
+  const cards = [...Array(n - r.fails).fill(true), ...Array(r.fails).fill(false)]; // Success first, Fail last: that is the suspense
+  const gap = .62, outAt = 1.9 + n * gap + .75;
+  const faces = cards.map(ok => h('div.flip', null, h('div.in', null, h('div.bk', null, art('compass.webp')), h('div.fr' + (ok ? '' : '.bad'), null, art(ok ? 'ship.jpg' : 'wreck.jpg', ok ? 'Success' : 'Fail')))));
+  const title = h('h2', null, `Mission ${s.results.length}`), sub = h('p', null, list(r.team.map(i => P(i).name)) + ' set sail');
+  const skipped = new Promise(ok => { me.skip = ok; });
+  $cine.replaceChildren(h('div.top', null, title, sub), h('div.cards', null, faces), h('button.skip', { type: 'button', onclick: () => me.skip() }, 'Skip')); $cine.hidden = false; $cine.className = 'on'; document.body.classList.add('film');
+  Sound.music('tense');
+  const line = (t, p, cls) => { title.textContent = t; sub.textContent = p; const top = title.parentNode; top.classList.remove('hit'); void top.offsetWidth; top.classList.add('hit'); $cine.className = 'on ' + cls; };
+  const verdict = () => { const need2 = r.ok && r.fails; line(r.ok ? 'Safe landing' : 'The ship went down', r.fails ? `${r.fails} Fail card${r.fails > 1 ? 's' : ''}${need2 ? ', but this mission needed two' : ''}` : 'Every card was Success', r.ok ? 'win' : 'lose'); Sound.sting(r.ok ? 'win' : 'lose'); buzz(r.ok ? [40, 60, 40, 60, 160] : [300, 80, 500]); };
+  const film = (async () => {
+    const pictures = Sea.usable && !Sea.reduced ? Sea.mission(r.ok, outAt) : wait((outAt + 3.5) * 1000);
+    if (!Sea.usable || Sea.reduced) $cine.classList.add(r.ok ? 'stillwin' : 'stilllose');
+    await wait(1900);
+    for (const f of faces) { if (cine !== me) return; f.classList.add('open'); Sound.fx('flip', .9); if (!cards[faces.indexOf(f)]) { Sound.fx('stamp', .9, .2); buzz(90); } await wait(gap * 1000); }
+    await wait(750); if (cine !== me) return; verdict(); await pictures;
+  })();
+  await Promise.race([film, skipped]); if (cine !== me) return;
+  $cine.className = 'on bye'; await wait(420); if (cine !== me) return;
+  cine = null; $cine.hidden = true; $cine.replaceChildren(); document.body.classList.remove('film'); if (state && state.phase === 'end') finale();
+  if (state) Sound.music(state.phase === 'missionResult' || ['vote', 'voteResult', 'mission', 'guess'].includes(state.phase) ? 'tense' : 'jig'); lastKey = ''; render();
+}
 
 /* ---------- pieces ---------- */
 const P = id => state.players.find(p => p.id === id) || { name: '?' };
-const isMe = id => state.me && state.me.id === id;
-const nm = id => isMe(id) ? 'you' : P(id).name;
+const isMe = id => !!state.me && state.me.id === id;
 const iLead = () => isMe(state.leaderId), iHost = () => isMe(state.hostId), canGo = () => iLead() || iHost();
+const POWER = {
+  navigator: ['You know who the spies are.', 'Guide the crew quietly. If you win, the Saboteur gets one guess at who you are.'],
+  saboteur: ['You strike last.', 'If the loyal crew lands three missions, you can still win by finding the Navigator.'],
+  lookout: ['You spotted two people.', 'One is the Navigator. The other is the Smuggler, a spy.'],
+  smuggler: ['You look like the Navigator.', 'The Lookout sees you both and cannot tell which is which.']
+};
+const ROLES = { simple: ['Simple', 'Loyal crew against spies. Good for first-timers.'], navigator: ['Navigator', 'The Navigator knows the spies. The Saboteur gets one last strike.'], full: ['Full crew', 'Adds the Lookout and the Smuggler. Best with 7 or more.'] };
+
+function clock() { return h('div.clock', { role: 'timer', hidden: !endsAt, 'aria-label': 'Time left' }, h('i'), h('b', null, '')); }
+function tickClock() {
+  const el = document.querySelector('.clock'); if (!el || !state) return; const left = endsAt ? Math.max(0, (endsAt - performance.now()) / 1000) : 0; el.hidden = !endsAt || !!cine;
+  const s = Math.ceil(left), total = { voteResult: 15, missionResult: 40 }[state.phase] || state.opts.minutes * 60;
+  const txt = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; if (el.lastChild.textContent !== txt) el.lastChild.textContent = txt;
+  el.style.setProperty('--k', Math.min(1, left / total)); const hot = left <= 30 && total > 60; el.classList.toggle('hot', hot);
+  if (hot && s <= 10 && s > 0 && s !== lastTick) { lastTick = s; Sound.fx('tick', .8); }
+}
+setInterval(tickClock, 200);
+const spk = () => h('button.ic', { type: 'button', 'aria-label': Sound.muted ? 'Turn sound on' : 'Turn sound off', 'aria-pressed': String(!Sound.muted), onclick: () => { Sound.toggle(); if (!Sound.muted && !Sound.allowed) toast('The host set sound to play on one device only.'); render(); } }, svg(Sound.muted || !Sound.allowed ? 'M4 9v6h4l5 4V5L8 9zM16.500 9.500l5 5M21.500 9.500l-5 5' : 'M4 9v6h4l5 4V5L8 9zM16.500 8.500a5 5 0 0 1 0 7M19 6a8.500 8.500 0 0 1 0 12'));
+function svg(d) { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-hidden', 'true'); const p = document.createElementNS(s.namespaceURI, 'path'); p.setAttribute('d', d); s.append(p); return s; }
+function bar() { return h('header.bar', null, h('span.rm', null, h('b', null, state.code), h('span.who', null, state.me ? state.me.name : 'Big screen')), clock(), h('span.ics', null, spk())); }
 
 function map() {
+  const s = state, over = s.phase === 'end' || s.phase === 'guess', shown = cine ? s.results.length - 1 : s.results.length, at = Math.min(4, over ? s.results.length - 1 : s.mission);
   return h('section.map', { 'aria-label': 'Mission map' },
-    h('ol.ports', null, state.sizes.map((n, i) => {
-      const r = state.results[i], now = i === state.mission && !r && state.phase !== 'end';
-      const c = r ? (r.ok ? 'Success' : 'Failed') : `Mission ${i + 1}`;
-      return h('li.port' + (r ? (r.ok ? '.ok' : '.bad') : now ? '.now' : ''), null,
-        h('div.disc', { 'aria-hidden': 'true' }, r ? '' : String(n)),
-        h('div.cap', null, c, !r && i === 3 && state.twoFails ? h('div', null, '2 fails') : null,
-          h('span', { style: 'position:absolute;clip-path:inset(50%)' }, r ? '' : `, ${n} players`)));
-    })),
-    h('div.track', null, h('span', null, 'Vote'), [1, 2, 3, 4, 5].map(v =>
-      h('span.pip' + (v === 5 ? '.last' : '') + (v === state.attempt ? '.on' : ''), { 'aria-current': v === state.attempt ? 'step' : null }, String(v)))));
+    h('ol.ports', null, s.sizes.map((n, i) => {
+      const r = i < shown ? s.results[i] : null, now = i === s.mission && !r && !over;
+      return h('li.port' + (r ? (r.ok ? '.ok' : '.bad') : now ? '.now' : ''), null, h('div.disc', { 'aria-hidden': 'true' }, r ? '' : String(n)),
+        h('div.cap', null, r ? (r.ok ? 'Safe' : 'Sunk') : i === 3 && s.twoFails ? '2 fails' : `No. ${i + 1}`, h('span.sr', null, ` Mission ${i + 1}, ${n} players`)));
+    })), h('div.boat', { style: `left:${10 + at * 20}%`, 'aria-hidden': 'true' }, art('shipmini.webp')),
+    h('div.track', null, h('span', null, 'Vote'), [1, 2, 3, 4, 5].map(x => h('span.pip' + (x === 5 ? '.last' : '') + (x === s.attempt ? '.on' : ''), { 'aria-current': x === s.attempt ? 'step' : null }, String(x)))));
 }
-function crew(opts = {}) {
-  return h('ul.crew', null, state.players.map(p => {
-    const sel = state.team && state.team.includes(p.id) && state.phase !== 'end';
-    const cls = (sel ? '.sel' : '') + (p.online ? '' : '.off');
-    const body = [
-      p.id === state.leaderId && state.phase !== 'end' ? art('wheel.webp', 'Leader') : null,
-      h('span.nm', null, p.name + (isMe(p.id) ? ' (you)' : '')),
-      opts.tag ? opts.tag(p) : !p.online ? h('span.tag2.wait', null, 'Offline') : null];
-    return h('li', null, opts.pick
-      ? h('button.pl' + cls, { type: 'button', 'aria-pressed': String(!!sel), onclick: () => tx({ t: 'toggle', id: p.id }) }, body)
-      : h('div.pl' + cls, null, body));
+function crew(o = {}) {
+  return h('ul.crew' + (o.big ? '.big' : ''), { style: `--rows:${Math.ceil(state.players.length / 2)}` }, state.players.map((p, i) => {
+    const sel = o.sel ? o.sel === p.id : state.team && state.team.includes(p.id) && !['end', 'guess', 'roles'].includes(state.phase);
+    const seen = state.me && state.me.sees && o.eyes !== false && peek && state.me.sees.includes(p.id);
+    const cls = (sel ? '.sel' : '') + (p.online ? '' : '.off') + (seen ? '.seen' : ''), can = o.pick && (!o.can || o.can(p));
+    const body = [p.id === state.leaderId && !['end', 'guess', 'roles', 'lobby'].includes(state.phase) ? art('wheel.webp', 'Leader') : null, h('span.nm', null, p.name + (isMe(p.id) ? ' (you)' : '')), o.tag ? o.tag(p, i) : !p.online ? h('span.tag2.wait', null, 'Offline') : null];
+    return h('li', null, can ? h('button.pl' + cls, { type: 'button', 'aria-pressed': String(!!sel), onclick: () => o.pick(p.id) }, body) : h('div.pl' + cls, null, body));
   }));
 }
 const doneTag = (yes, only) => p => only && !only.includes(p.id) ? null : state.done.includes(p.id) ? h('span.tag2.done', null, yes) : h('span.tag2.wait', null, p.online ? 'Waiting' : 'Offline');
+const voteTag = (p, i) => h('span.tag2.stamp.' + (state.votes[p.id] ? 'yes' : 'no'), { style: `animation-delay:${.15 + i * .11}s` }, state.votes[p.id] ? 'Approve' : 'Reject');
 
+function hideCard() { if (!peek) return; peek = false; pending = false; render(); }
+document.addEventListener('visibilitychange', () => { if (document.hidden) hideCard(); else keepAwake(); });
+addEventListener('blur', hideCard); ['pointerup', 'pointercancel'].forEach(e => addEventListener(e, hideCard));
 function roleCard() {
   const m = state.me;
-  const set = v => e => { if (e.type === 'keydown' || e.type === 'keyup') { if (e.key !== ' ' && e.key !== 'Enter') return; } e.preventDefault(); peek = v; el.classList.toggle('open', v); part.style.visibility = v ? 'visible' : 'hidden'; if (!v && pending) { pending = false; render(); } };
+  const set = v => e => { if (e.type.startsWith('key') && e.key !== ' ' && e.key !== 'Enter') return; e.preventDefault(); if (peek === v) return; peek = v; if (v) Sound.fx('flip', .4); el.classList.toggle('open', v); part.classList.toggle('show', v); if (!v && pending) { pending = false; render(); } };
   const el = h('button.peek' + (m.spy ? '.spy' : '') + (peek ? '.open' : ''), { type: 'button', 'aria-label': 'Hold to see your secret role', onpointerdown: set(true), onpointerup: set(false), onpointercancel: set(false), onpointerleave: set(false), onkeydown: set(true), onkeyup: set(false), oncontextmenu: e => e.preventDefault() },
-    h('span.cover', null, art('wheel.webp'), 'Hold to look'),
-    art(m.face + '.jpg', cap(m.face), { class: 'face' }),
-    h('span.info', null, cap(m.face), h('strong', null, m.spy ? 'Spy' : 'Loyal')));
-  const part = h('p.partners', { style: 'visibility:' + (peek ? 'visible' : 'hidden') },
-    m.spy ? `Your fellow spies: ${list(m.partners.map(id => P(id).name))}.` : `There are ${state.spyCount} spies on board. Find them.`);
-  return h('div.stack', null, el, part);
+    h('span.turn', null, h('span.cover', null, art('wheel.webp'), 'Hold to look'), h('span.facein', null, art(m.face + '.jpg', cap(m.face), { class: 'face' }), h('span.info', null, cap(m.face), h('strong', null, m.spy ? 'Spy' : 'Loyal')))));
+  const lines = [];
+  if (m.power) lines.push(h('b', null, POWER[m.power][0]), ' ' + POWER[m.power][1]);
+  if (m.sees) lines.push(h('p.names', null, m.power === 'navigator' ? 'Spies: ' : 'Navigator or Smuggler: ', list(m.sees.map(i => P(i).name))));
+  if (m.spy) lines.push(h('p.names', null, 'Fellow spies: ', list(m.partners.map(i => P(i).name))));
+  if (!m.power && !m.spy) lines.push(`${state.spyCount} spies are on board. Find them, and only play Success.`);
+  const part = h('div.partners' + (peek ? '.show' : ''), null, lines);
+  return h('div.rolebox', null, el, part);
 }
-function logView() {
-  if (!state.log.length) return null;
-  const d = h('details', { open: openLog, ontoggle: e => { openLog = e.target.open; } }, h('summary', null, 'Past votes'),
-    state.log.slice().reverse().map(l => h('div.logrow', null,
-      h('b', null, `Mission ${l.mission + 1}, vote ${l.attempt}: ${l.passed ? 'approved' : 'rejected'}`),
-      h('div', null, `${P(l.leader).name} picked ${list(l.team.map(i => P(i).name))}`),
-      h('div', null, 'Rejected by: ' + (list(Object.keys(l.votes).filter(i => !l.votes[i]).map(i => P(i).name)) || 'nobody')))));
-  return d;
+const choice = (img, label, neg, on) => h('button.choice' + (neg ? '.neg' : ''), { type: 'button', onclick: on }, art(img), h('span', null, label));
+
+/* ---------- sheets ---------- */
+function sheets() {
+  if (!sheet) return null; const close = () => { sheet = null; render(); };
+  const body = {
+    role: () => [h('h2', null, 'Your secret role'), roleCard()],
+    votes: () => [h('h2', null, 'Past votes'), h('div.log', null, state.log && state.log.length ? state.log.slice().reverse().map(l => h('div.logrow', null, h('b', null, `Mission ${l.mission + 1}, vote ${l.attempt}: ${l.passed ? 'approved' : 'rejected'}`), h('div', null, `${P(l.leader).name} picked ${list(l.team.map(i => P(i).name))}`), h('div', null, 'Rejected by: ' + (list(Object.keys(l.votes).filter(i => !l.votes[i]).map(i => P(i).name)) || 'nobody')))) : h('p.muted', null, 'No votes yet.'))],
+    menu: () => [h('h2', null, 'Menu'), btn(Sound.muted ? 'Turn sound on' : 'Turn sound off', () => { Sound.toggle(); render(); }, '.line'), iHost() ? pick('Sound plays on', 'sound', [['all', 'Every phone'], ['one', 'One device']]) : null, btn('How to play', () => { sheet = 'rules'; render(); }, '.line'), iHost() && state.phase !== 'lobby' && state.phase !== 'end' ? btn('Stop this game', () => { sheet = 'stop'; render(); }, '.line') : null],
+    stop: () => [h('h2', null, 'Stop this game?'), h('p', null, 'Everyone goes back to the lobby and the roles are thrown away.'), btn('Yes, stop the game', () => { sheet = null; tx({ t: 'lobby' }); }, '.line')],
+    rules: () => [h('h2', null, 'How to play'), h('ol.rules', null, [['Roles', 'Everyone gets a secret card. Spies know each other. The loyal crew only knows how many there are.'], ['Team', 'The leader picks who sails. Talk it over: who do you trust?'], ['Vote', 'Everyone votes at the same time. A tie is a rejection. If five teams in a row are rejected, the spies win.'], ['Mission', 'The team plays cards in secret. One Fail sinks the ship. With 7 or more players, mission 4 needs two.'], ['Win', 'First side to three missions wins.'], ['Last strike', 'If the Navigator is on board and the loyal crew wins, the Saboteur gets one guess at who it is. A right guess steals the win.']].map(([a, b]) => h('li', null, h('b', null, a + '. '), b)))]
+  }[sheet]();
+  return h('div.sheet', { onclick: e => { if (e.target === e.currentTarget) close(); } }, h('div.panel', { role: 'dialog', 'aria-modal': 'true' }, h('div.pbody', null, body), btn(sheet === 'stop' ? 'Keep playing' : 'Close', close)));
 }
-const waiting = () => h('p.muted.center', null, `Waiting for ${P(state.leaderId).name}${state.leaderId === state.hostId ? '' : ' or ' + P(state.hostId).name} to continue.`);
+function pick(label, k, opts) { return h('fieldset.seg', null, h('legend', null, label), h('div', null, opts.map(([v, t]) => h('button', { type: 'button', 'aria-pressed': String(state.opts[k] === v), onclick: () => tx({ t: 'set', k, v }) }, t)))); }
 
 /* ---------- screens ---------- */
 function home() {
@@ -111,106 +182,89 @@ function home() {
   const code = h('input.code', { id: 'code', maxlength: 4, autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false', value: roomParam });
   const go = () => { if (code.value.trim().length !== 4) return toast('Type the four-letter room code.'); tx({ t: 'join', code: code.value, name: name.value }); };
   [name, code].forEach(i => i.addEventListener('keydown', e => { if (e.key === 'Enter' && code.value) go(); }));
-  return h('main.home', null, h('div.wrap.stack', null,
-    h('div', null, h('h1', null, 'Five Ports'), h('p.tag', null, 'Somebody on this ship wants it to sink.')),
-    h('div', null, h('label', { for: 'name' }, 'Your name'), name),
-    h('div.or', null, h('div', null, h('label', { for: 'code' }, 'Room code'), code), btn('Join', go)),
-    btn('Create a new room', () => tx({ t: 'create', name: name.value }), '.line'),
-    h('button.textbtn', { type: 'button', onclick: () => { if (code.value.trim().length !== 4) return toast('Type the room code first, then open the big screen.'); watching = code.value.toUpperCase(); tx({ t: 'watch', code: watching }); } }, 'Show the map on a TV or laptop')));
+  return h('main.home', null, h('div.hero', null, h('h1', null, 'Five Ports'), h('p.tag', null, 'Somebody on this ship wants it to sink.')),
+    h('div.form', null, h('div', null, h('label', { for: 'name' }, 'Your name'), name),
+      h('div.or', null, h('div', null, h('label', { for: 'code' }, 'Room code'), code), btn('Join', go)),
+      btn('Create a new room', () => tx({ t: 'create', name: name.value }), '.line'),
+      h('div.two', null, link('How to play', () => { sheet = 'rules'; $app.append(sheets()); }), link('Show on a TV', () => { if (code.value.trim().length !== 4) return toast('Type the room code first, then open the big screen.'); watching = code.value.toUpperCase(); tx({ t: 'watch', code: watching }); }))));
 }
 function lobby() {
-  const n = state.players.length, left = state.min - n;
-  return [bar(), h('main.wrap.stack', null,
-    h('p.center.muted', null, 'Room code'), h('div.bigcode', null, state.code),
-    h('img.qr', { src: '/qr.svg?c=' + state.code, alt: 'QR code to join this room' }),
-    h('p.center', null, 'Friends scan this, or open the site and type the code.'),
-    h('h2', null, `On board (${n} of ${state.max})`),
-    crew({ tag: p => p.id === state.hostId ? h('span.tag2.done', null, 'Host') : iHost() ? h('button.textbtn', { type: 'button', style: 'padding:0 4px', 'aria-label': 'Remove ' + p.name, onclick: () => tx({ t: 'kick', id: p.id }) }, 'Remove') : !p.online ? h('span.tag2.wait', null, 'Offline') : null }),
-    h('p.muted', null, 'Tip: join in the order you sit, because the leader passes down this list.'),
-    iHost() ? btn(left > 0 ? `Need ${left} more player${left > 1 ? 's' : ''}` : 'Start the voyage', () => tx({ t: 'start' }), '', left > 0) : h('p.center', null, `Waiting for ${P(state.hostId).name} to start.`),
-    h('button.textbtn', { type: 'button', onclick: () => tx({ t: 'leave' }) }, 'Leave room'))];
+  const s = state, n = s.players.length, left = s.min - n;
+  return [bar(), h('main.lobby', null,
+    h('div.invite', null, h('img.qr', { src: '/qr.svg?c=' + s.code, alt: 'QR code to join this room' }), h('div', null, h('p.muted', null, 'Room code'), h('div.bigcode', null, s.code), h('p', null, 'Scan, or type the code.'), navigator.share ? link('Share link', () => navigator.share({ title: 'Five Ports', url: `${location.origin}/?room=${s.code}` }).catch(() => {})) : link('Copy link', () => navigator.clipboard ? navigator.clipboard.writeText(`${location.origin}/?room=${s.code}`).then(() => toast('Link copied.'), () => toast(`${location.origin}/?room=${s.code}`)) : toast(`${location.origin}/?room=${s.code}`)))),
+    h('div.rowhead', null, h('h2', null, `On board (${n} of ${s.max})`), h('span.muted', null, 'Join in seat order')),
+    crew({ tag: p => p.id === s.hostId ? h('span.tag2.done', null, 'Host') : iHost() ? link('Remove', () => tx({ t: 'kick', id: p.id }), { 'aria-label': 'Remove ' + p.name }) : !p.online ? h('span.tag2.wait', null, 'Offline') : null }),
+    iHost() ? [pick('Roles', 'roles', Object.entries(ROLES).map(([k, r]) => [k, r[0]])), h('p.muted.hint', null, ROLES[s.opts.roles][1]), pick('Time for each step', 'minutes', [1, 2, 3, 5].map(m => [m, m + ' min'])), pick('Sound plays on', 'sound', [['all', 'Every phone'], ['one', 'One device']])] : h('p.muted.hint', null, `${ROLES[s.opts.roles][0]} roles, ${s.opts.minutes} minutes for each step. ${ROLES[s.opts.roles][1]}`)),
+  h('footer.dock', null, iHost() ? btn(left > 0 ? `Need ${left} more player${left > 1 ? 's' : ''}` : 'Start the voyage', () => tx({ t: 'start' }), '', left > 0) : h('p.center', null, `Waiting for ${P(s.hostId).name} to start.`),
+    h('div.tabs', null, link('How to play', () => { sheet = 'rules'; render(); }), link('Leave room', () => tx({ t: 'leave' }))))];
 }
-function bar() { return h('header.bar', null, h('span', null, 'Room ', h('b', null, state.code)), h('span.muted', null, state.me ? state.me.name : 'Big screen')); }
-
-function action() {
-  const s = state, size = s.sizes[s.mission], me = s.me;
+function action() { // [what fills the screen, the main button]
+  const s = state, size = s.sizes[s.mission], me = s.me, waiting = () => h('p.center.muted', null, `Waiting for ${P(s.leaderId).name}${s.leaderId === s.hostId ? '' : ' or ' + P(s.hostId).name}.`);
+  const left = (who, n) => h('p.center.muted', null, n === 1 ? `Waiting for 1 more ${who}.` : `Waiting for ${n} more ${who}s.`);
   switch (s.phase) {
-    case 'roles': {
-      const ok = s.done.includes(me.id);
-      return [h('h2.center', null, 'Your secret role'), h('p.center.muted', null, 'Shield your phone, then press and hold the card.'), roleCard(),
-        ok ? h('p.center', null, `Waiting for ${s.players.length - s.done.length} more.`) : btn("I've seen my role", () => tx({ t: 'ready' })), crew({ tag: doneTag('Ready') })];
-    }
-    case 'pick': return iLead()
-      ? [h('h2', null, `You lead. Pick ${size} players.`), h('p.muted', null, `${s.team.length} of ${size} chosen. You can pick yourself.`), crew({ pick: true }), btn('Ask for a vote', () => tx({ t: 'propose' }), '', s.team.length !== size)]
-      : [h('h2', null, `${P(s.leaderId).name} is picking a team`), h('p.muted', null, `${size} players go on mission ${s.mission + 1}. Say who you trust.`), crew()];
-    case 'vote': {
-      const team = h('p', null, 'Team: ', h('b', null, list(s.team.map(i => P(i).name))));
-      if ('voted' in me) return [h('h2', null, 'Vote locked in'), team, h('p.muted', null, `You chose ${me.voted ? 'Approve' : 'Reject'}. Votes show when everyone is done.`), crew({ tag: doneTag('Voted') })];
-      return [h('h2', null, 'Send this team?'), team, h('div.choices', null,
-        h('button.choice', { type: 'button', onclick: () => tx({ t: 'vote', yes: true }) }, art('yes.jpg'), h('span', null, 'Approve')),
-        h('button.choice.neg', { type: 'button', onclick: () => tx({ t: 'vote', yes: false }) }, art('no.jpg'), h('span', null, 'Reject'))),
-        s.attempt === 5 ? h('p.center', null, 'Last vote. If this is rejected, the spies win.') : null];
-    }
-    case 'voteResult': return [
-      h('div.result', null, art(s.last.passed ? 'yes.jpg' : 'no.jpg'), h('div', null, h('h2', null, s.last.passed ? 'Team approved' : 'Team rejected'), h('p', null, `${s.last.yes} approve, ${s.last.no} reject`), !s.last.passed ? h('p.muted', null, s.attempt === 5 ? 'That was the last vote.' : 'The next leader picks a new team.') : null)),
-      crew({ tag: p => h('span.tag2.' + (s.votes[p.id] ? 'yes' : 'no'), null, s.votes[p.id] ? 'Approve' : 'Reject') }),
-      canGo() ? btn(s.last.passed ? 'Set sail' : 'Continue', () => tx({ t: 'next' })) : waiting()];
-    case 'mission': {
-      const on = s.team.includes(me.id);
-      if (!on || s.done.includes(me.id)) return [h('h2', null, on ? 'Card played' : 'The ship has sailed'), h('p.muted', null, `${s.done.length} of ${s.team.length} cards are in.`), crew({ tag: doneTag('Played', s.team) })];
-      const good = h('button.choice', { type: 'button', onclick: () => tx({ t: 'play', success: true }) }, art('ship.jpg'), h('span', null, 'Success'));
-      const bad = h('button.choice.neg', { type: 'button', onclick: () => me.spy ? tx({ t: 'play', success: false }) : toast('Loyal crew must play Success.') }, art('wreck.jpg'), h('span', null, 'Fail'));
+    case 'roles': { const ok = s.done.includes(me.id); return [[h('h2.center', null, 'Your secret role'), h('p.center.muted', null, 'Shield your phone, then press and hold.'), roleCard()], ok ? left('player', s.players.length - s.done.length) : btn("I've seen my role", () => tx({ t: 'ready' }))]; }
+    case 'pick': return iLead() ? [[h('h2', null, `You lead. Pick ${size} players.`), h('p.muted', null, `${s.team.length} of ${size} chosen. You can pick yourself.`), crew({ pick: id => { Sound.fx('stamp', .3); tx({ t: 'toggle', id }); } })], btn('Ask for a vote', () => tx({ t: 'propose' }), '', s.team.length !== size)]
+      : [[h('h2', null, `${P(s.leaderId).name} is picking a team`), h('p.muted', null, `${size} players go on mission ${s.mission + 1}. Say who you trust.`), crew()], waitLine(`Vote ${s.attempt} of 5`)];
+    case 'vote': { const team = h('p', null, 'Team: ', h('b', null, list(s.team.map(i => P(i).name))));
+      if ('voted' in me) return [[h('h2', null, `You chose ${me.voted ? 'Approve' : 'Reject'}`), team, crew({ tag: doneTag('Voted') })], left('vote', s.players.length - s.done.length)];
+      return [[h('h2', null, 'Send this team?'), team, h('div.choices', null, h('div.pair', null, choice('yes.jpg', 'Approve', 0, () => tx({ t: 'vote', yes: true })), choice('no.jpg', 'Reject', 1, () => tx({ t: 'vote', yes: false }))))], s.attempt === 5 ? h('p.center.warn', null, 'Last vote. If this is rejected, the spies win.') : waitLine(`${s.done.length} of ${s.players.length} votes are in`)]; }
+    case 'voteResult': return [[h('div.verdict.' + (s.last.passed ? 'yes' : 'no'), { style: `animation-delay:${.25 + s.players.length * .11}s` }, h('h2', null, s.last.passed ? 'Team approved' : 'Team rejected'), h('p', null, `${s.last.yes} approve, ${s.last.no} reject`)), crew({ tag: voteTag })], canGo() ? btn(s.last.passed ? 'Set sail' : 'Continue', () => tx({ t: 'next' })) : waiting()];
+    case 'mission': { const on = s.team.includes(me.id);
+      if (!on || s.done.includes(me.id)) return [[h('h2', null, on ? 'Card played' : 'The ship is loading'), h('p.muted', null, `${s.done.length} of ${s.team.length} cards are in.`), crew({ tag: doneTag('Played', s.team) })], left('card', s.team.length - s.done.length)];
+      const good = choice('ship.jpg', 'Success', 0, () => { Sound.fx('flip', .8); tx({ t: 'play', success: true }); }), bad = choice('wreck.jpg', 'Fail', 1, () => { if (!me.spy) return toast('Loyal crew must play Success.'); Sound.fx('flip', .8); tx({ t: 'play', success: false }); });
       const flip = (parseInt(me.id, 16) + s.mission) % 2; // sides differ per player, so thumbs give nothing away
-      return [h('h2', null, 'Play your card in secret'), h('p.muted', null, 'Shield your phone. Nobody will know which card was yours.'), h('div.choices', null, flip ? [bad, good] : [good, bad])];
-    }
-    case 'missionResult': {
-      const r = s.results[s.results.length - 1];
-      return [h('div.result', null, art(r.ok ? 'ship.jpg' : 'wreck.jpg'), h('div', null, h('h2', null, r.ok ? 'Safe landing' : 'The ship went down'), h('p', null, r.fails === 0 ? 'No Fail cards.' : `${r.fails} Fail card${r.fails > 1 ? 's' : ''}${r.ok ? ', but this mission needed two' : ''}.`), h('p.muted', null, 'Crew: ' + list(r.team.map(i => P(i).name))))),
-        canGo() ? btn('Continue', () => tx({ t: 'next' })) : waiting()];
-    }
-    case 'end': return [endTitle(), endCrew(), iHost() ? btn('Play again', () => tx({ t: 'lobby' })) : h('p.center.muted', null, `${P(s.hostId).name} can start another game.`)];
+      return [[h('h2', null, 'Play your card in secret'), h('p.muted', null, 'Shield your phone. Nobody will know which was yours.'), h('div.choices', null, h('div.pair', null, flip ? [bad, good] : [good, bad]))], waitLine(`${s.done.length} of ${s.team.length} cards are in`)]; }
+    case 'missionResult': { const r = s.results[s.results.length - 1]; return [[h('div.result', null, art(r.ok ? 'ship.jpg' : 'wreck.jpg'), h('div', null, h('h2', null, r.ok ? 'Safe landing' : 'The ship went down'), h('p', null, r.fails === 0 ? 'No Fail cards.' : `${r.fails} Fail card${r.fails > 1 ? 's' : ''}${r.ok ? ', but this mission needed two' : ''}.`), h('p.muted', null, 'Crew: ' + list(r.team.map(i => P(i).name)))))], canGo() ? btn('Continue', () => tx({ t: 'next' })) : waiting()]; }
+    case 'guess': { const sab = s.players.find(p => p.power === 'saboteur'), mine = me.power === 'saboteur';
+      return [[h('h2', null, mine ? 'Who is the Navigator?' : `${sab.name} is the Saboteur`), h('p.muted', null, mine ? 'One strike. Find the Navigator and the spies steal the win.' : me.spy ? 'Spies, talk it over. Help the Saboteur find the Navigator.' : 'Three ships landed safely, but the spies get one last strike. Give nothing away.'),
+        crew({ sel: guessId, pick: mine ? id => { guessId = id; render(); } : null, can: p => !p.spy, tag: p => p.spy ? h('span.tag2.no', null, p.power === 'saboteur' ? 'Saboteur' : 'Spy') : null })], mine ? btn(guessId ? `Strike ${P(guessId).name}` : 'Choose a player', () => { tx({ t: 'strike', id: guessId }); guessId = null; }, '.danger', !guessId) : waitLine('The Saboteur is choosing')]; }
+    case 'end': return [[h('div.center', null, h('h2.huge', null, s.winner === 'loyal' ? 'The loyal crew wins' : 'The spies win'), h('p', null, s.why)), endCrew()], iHost() ? btn('Play again', () => tx({ t: 'lobby' })) : h('p.center.muted', null, `${P(s.hostId).name} can start another game.`)];
   }
 }
-const endTitle = () => h('div.center', null, h('h2', { style: 'font-size:34px' }, state.winner === 'loyal' ? 'The loyal crew wins' : 'The spies win'), h('p.muted', null, state.why));
-const endCrew = () => h('ul.ends', null, state.players.map(p => h('li' + (p.spy ? '.spy' : ''), null, art(p.face + '.jpg', cap(p.face)), h('b', null, p.name), h('span.r', null, p.spy ? 'Spy' : 'Loyal'))));
-
+let guessId = null;
+const waitLine = t => h('p.center.muted', null, t);
+const endCrew = () => h('ul.ends', null, state.players.map((p, i) => h('li' + (p.spy ? '.spy' : '') + (p.struck ? '.struck' : ''), { style: `animation-delay:${.2 + i * .09}s` }, art(p.face + '.jpg', cap(p.face)), h('b', null, p.name), h('span.r', null, p.power ? cap(p.power) : p.spy ? 'Spy' : 'Loyal'))));
 function gameScreen() {
-  const mid = !['roles', 'end'].includes(state.phase);
-  return [bar(), state.phase !== 'roles' ? map() : null, h('main.wrap.stack', null, action(),
-    mid ? h('details', null, h('summary', null, 'My secret role'), h('div', { style: 'padding-bottom:14px' }, roleCard())) : null, logView(),
-    iHost() && state.phase !== 'end' ? (confirmLobby
-      ? h('div.stack', null, h('p', null, 'Stop this game and send everyone to the lobby?'), btn('Yes, stop the game', () => { confirmLobby = false; tx({ t: 'lobby' }); }, '.line'), btn('Keep playing', () => { confirmLobby = false; render(); }))
-      : h('button.textbtn', { type: 'button', onclick: () => { confirmLobby = true; render(); } }, 'Stop this game')) : null)];
+  const [main, foot] = action(), mid = !['roles', 'end'].includes(state.phase);
+  return [bar(), state.phase !== 'roles' ? map() : null, h('main.play.' + state.phase, null, main), h('footer.dock', null, foot,
+    mid ? h('div.tabs', null, link('My role', () => { sheet = 'role'; render(); }), link('Past votes', () => { sheet = 'votes'; render(); }), link('Menu', () => { sheet = 'menu'; render(); })) : null)];
 }
 function tv() {
   const s = state;
-  if (s.phase === 'lobby') return h('main.tvlobby', null, h('div.stack', null, h('div.bigcode', null, s.code), h('img.qr', { src: '/qr.svg?c=' + s.code, alt: 'QR code to join' })), h('div.stack', null, h('h1', { style: 'font-size:clamp(40px,5vw,84px)' }, 'Five Ports'), h('p', null, 'Scan the code to come aboard.'), h('h2', null, `On board (${s.players.length} of ${s.max})`), crew()));
+  if (s.phase === 'lobby') return [bar(), h('main.tvlobby', null, h('div.center', null, h('img.qr', { src: '/qr.svg?c=' + s.code, alt: 'QR code to join' }), h('div.bigcode', null, s.code)), h('div.stack', null, h('h1', null, 'Five Ports'), h('p', null, 'Scan the code to come aboard.'), h('h2', null, `On board (${s.players.length} of ${s.max})`), crew({ big: 1 })))];
   const L = P(s.leaderId).name, size = s.sizes[s.mission], T = () => list(s.team.map(i => P(i).name)), r = s.results[s.results.length - 1];
   const say = {
-    roles: () => ['Check your secret role', `${s.done.length} of ${s.players.length} ready. ${s.spyCount} spies are on board.`, crew({ tag: doneTag('Ready') })],
-    pick: () => [`${L} is picking a team`, `${size} players go on mission ${s.mission + 1}.`, crew()],
-    vote: () => ['Send this team?', T(), crew({ tag: doneTag('Voted') })],
-    voteResult: () => [s.last.passed ? 'Team approved' : 'Team rejected', `${s.last.yes} approve, ${s.last.no} reject`, crew({ tag: p => h('span.tag2.' + (s.votes[p.id] ? 'yes' : 'no'), null, s.votes[p.id] ? 'Approve' : 'Reject') })],
-    mission: () => ['The ship has sailed', `${s.done.length} of ${s.team.length} cards are in.`, crew({ tag: doneTag('Played', s.team) })],
-    missionResult: () => [r.ok ? 'Safe landing' : 'The ship went down', r.fails ? `${r.fails} Fail card${r.fails > 1 ? 's' : ''}` : 'No Fail cards', crew()],
+    roles: () => ['Check your secret role', `${s.done.length} of ${s.players.length} ready. ${s.spyCount} spies are on board.`, crew({ big: 1, tag: doneTag('Ready') })],
+    pick: () => [`${L} is picking a team`, `${size} players go on mission ${s.mission + 1}.`, crew({ big: 1 })],
+    vote: () => ['Send this team?', T(), crew({ big: 1, tag: doneTag('Voted') })],
+    voteResult: () => [s.last.passed ? 'Team approved' : 'Team rejected', `${s.last.yes} approve, ${s.last.no} reject`, crew({ big: 1, tag: voteTag })],
+    mission: () => ['The ship is loading', `${s.done.length} of ${s.team.length} cards are in.`, crew({ big: 1, tag: doneTag('Played', s.team) })],
+    missionResult: () => [r.ok ? 'Safe landing' : 'The ship went down', r.fails ? `${r.fails} Fail card${r.fails > 1 ? 's' : ''}` : 'No Fail cards', crew({ big: 1 })],
+    guess: () => ['The Saboteur strikes', `${s.players.find(p => p.power === 'saboteur').name} is hunting the Navigator.`, crew({ big: 1, tag: p => p.spy ? h('span.tag2.no', null, p.power === 'saboteur' ? 'Saboteur' : 'Spy') : null })],
     end: () => [s.winner === 'loyal' ? 'The loyal crew wins' : 'The spies win', s.why, endCrew()]
   }[s.phase]();
-  return [bar(), map(), h('div.say', null, h('h2', null, say[0]), h('p.muted', null, say[1])), say[2]];
+  return [bar(), map(), h('main.say.' + s.phase, null, h('h2', null, say[0]), h('p.muted', null, say[1]), say[2])];
 }
-let pending = false;
 function render() {
   if (peek) { pending = true; return; } // never redraw under a held card, or it could stay open
-  const big = !!(watching && state && !state.me);
-  const inHome = !state;
+  const big = !!(watching && state && !state.me), inHome = !state;
+  scenery();
   if (inHome && document.querySelector('.home')) { netNote(); return; } // keep what is being typed
-  const key = state ? state.phase + state.mission + state.attempt : 'home', y = window.scrollY;
-  const roleOpen = !!document.querySelector('details:not([ontoggle]) .peek') && document.querySelector('.peek').closest('details') && document.querySelector('.peek').closest('details').open;
-  $app.className = big ? 'tv' : '';
-  $app.replaceChildren(...[inHome ? home() : big ? tv() : state.phase === 'lobby' ? lobby() : gameScreen()].flat().filter(Boolean));
-  if (key === lastKey && roleOpen) { const p = document.querySelector('.peek'), d = p && p.closest('details'); if (d) d.open = true; }
-  if (key !== lastKey) { confirmLobby = false; peek = false; window.scrollTo(0, 0); } else window.scrollTo(0, y);
-  lastKey = key; netNote();
+  const key = state ? [state.phase, state.mission, state.attempt, state.log && state.log.length].join() : 'home';
+  if (key !== lastKey && sheet && sheet !== 'rules') sheet = null; if (key !== lastKey) guessId = null;
+  const main = document.querySelector('main'), y = main && key === lastKey ? main.scrollTop : 0;
+  $app.className = (big ? 'tv' : 'phone') + (state ? ' in-' + state.phase : ' in-home') + (key !== lastKey ? ' fresh' : '');
+  $app.replaceChildren(...[inHome ? home() : big ? tv() : state.phase === 'lobby' ? lobby() : gameScreen(), sheets()].flat().filter(Boolean));
+  const m2 = document.querySelector('main'); if (m2) m2.scrollTop = y;
+  lastKey = key; tickClock(); netNote(); keepAwake();
 }
-function netNote() { const old = document.querySelector('.net'); if (old) old.remove(); if (!online && (state || tries > 1)) $app.prepend(h('div.net', { role: 'status' }, 'Connection lost. Reconnecting.')); }
+function scenery() { // the living sea behind the home, lobby and final screens
+  if (cine) return; const p = !state || state.phase === 'lobby' ? 'calm' : state.phase === 'end' ? (state.winner === 'loyal' ? 'loyal' : 'spies') : null;
+  $sea.classList.toggle('show', !!p); if (p) Sea.ambient(p); else Sea.stop();
+}
+function netNote() { const old = document.querySelector('.net'); if (old) old.remove(); if (!online && (state || tries > 1)) $app.append(h('div.net', { role: 'status' }, 'Connection lost. Reconnecting.')); }
+async function keepAwake() { try { if (state && !wake && navigator.wakeLock && !document.hidden) { wake = await navigator.wakeLock.request('screen'); wake.addEventListener('release', () => { wake = null; }); } } catch { wake = null; } }
+addEventListener('keydown', e => { if (e.key === 'Escape') { if (cine) cine.skip(); else if (sheet) { sheet = null; const s = document.querySelector('.sheet'); if (!state && s) s.remove(); render(); } } });
+$app.addEventListener('click', () => { if (!state && !sheet) { const s = document.querySelector('.sheet'); if (s) s.remove(); } });
 setInterval(() => { if (state && ws && ws.readyState === 1) ws.send('{"t":"hi"}'); }, 4 * 60 * 1000);
-render(); connect();
+Sea.init($sea); Sea.onSfx((n, v) => Sound.fx(n, v)); Sound.music('jig'); render(); connect();

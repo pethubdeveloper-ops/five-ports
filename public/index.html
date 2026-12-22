@@ -4,14 +4,22 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#1D130C">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
 <title>Five Ports</title>
 <link rel="icon" href="art/compass.webp">
+<link rel="apple-touch-icon" href="art/compass.webp">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<div id="sea" aria-hidden="true"></div>
 <div id="app"></div>
+<div id="cine" hidden></div>
 <div id="toast" role="status" aria-live="polite"></div>
 <noscript>Five Ports needs JavaScript turned on.</noscript>
+<script src="sound.js"></script>
+<script src="scene.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
