@@ -2,7 +2,7 @@
   "name": "five-ports",
   "version": "1.0.0",
   "private": true,
-  "description": "Five Ports: a hidden-role party game for 5 to 10 players on their own phones",
+  "description": "Five Ports: a hidden-role party game for 5 to 20 players on their own phones",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

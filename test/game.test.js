@@ -1,6 +1,8 @@
 // Plays many full games over real connections and checks the rules, the clocks, and that no screen is ever sent a secret it should not have.
 const assert = require('assert'), { spawn } = require('child_process'), path = require('path'), WebSocket = require('ws');
 const sleep = ms => new Promise(r => setTimeout(r, ms)), rnd = n => Math.floor(Math.random() * n);
+const { PLAN } = require('../game');
+for (const [n, [bad, sizes, needs]] of Object.entries(PLAN)) sizes.forEach((k, i) => { assert(bad * 2 < n, 'crew outnumbers pirates'); assert(k <= n - bad, 'an all-crew team is possible'); assert(needs[i] <= bad && needs[i] < k); });
 let URL_;
 class C {
   constructor() { this.oops = []; this.raw = []; }
@@ -39,11 +41,11 @@ function secrets(cs, tv, real) { // look at every message every screen ever got
 (async () => {
   let games = 0, strikes = 0, stolen = 0; const wins = { loyal: 0, spies: 0 };
   await serve(5099, {}, async () => {
-    for (const roles of ['simple', 'navigator', 'full']) for (const n of [5, 6, 7, 8, 9, 10, 5, 7, 10, 6]) {
+    for (const roles of ['simple', 'navigator', 'full']) for (const n of [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]) {
       const { cs, tv, code } = await crew(n, roles); const by = id => cs.find(c => c.s.me.id === id);
       cs[1].tx({ t: 'start' }); cs[0].tx({ t: 'start' }); await until(() => cs.every(c => c.s.phase === 'roles'), 'roles');
       const real = {}; cs.forEach(c => { real[c.s.me.id] = { ...c.s.me }; }); const spies = cs.filter(c => c.s.me.spy), powers = cs.map(c => c.s.me.power).filter(Boolean).sort();
-      assert.equal(spies.length, { 5: 2, 6: 2, 7: 3, 8: 3, 9: 3, 10: 4 }[n]); assert.equal(new Set(cs.map(c => c.s.me.face)).size, n);
+      assert.equal(spies.length, PLAN[n][0]); assert(new Set(cs.map(c => c.s.me.face)).size >= Math.min(n, 9)); for (const f of ['navigator', 'saboteur', 'lookout', 'smuggler']) assert(cs.filter(c => c.s.me.face === f).length < 2, 'special portraits never repeat');
       assert.deepEqual(powers, { simple: [], navigator: ['navigator', 'saboteur'], full: ['lookout', 'navigator', 'saboteur', 'smuggler'] }[roles]);
       assert(cs[0].s.left > 290000 && cs[0].s.left <= 300000, 'five minute clock');
       cs.forEach(c => c.tx({ t: 'ready' })); await until(() => cs.every(c => c.s.phase === 'pick'), 'pick'); let dropped = false;
@@ -55,7 +57,7 @@ function secrets(cs, tv, real) { // look at every message every screen ever got
         if (!dropped) { dropped = true; const c = cs[2], was = JSON.stringify(c.s.me), seat = c.seat; c.ws.close(); await until(() => tv.s.players.some(p => !p.online), 'offline shown'); await c.open(); c.s = null; c.tx({ t: 'resume', code: seat.code, token: seat.token }); await until(() => c.s, 'resume'); assert.equal(JSON.stringify(c.s.me), was); }
         const m = cs[0].s.mission, on = team.map(by); let fails = 0; const loyal = on.find(c => !c.s.me.spy); if (loyal) { const k = loyal.oops.length; loyal.tx({ t: 'play', success: false }); await until(() => loyal.oops.length > k, 'loyal fail refused'); }
         on.forEach(c => { const f = c.s.me.spy && Math.random() < .5; if (f) fails++; c.tx({ t: 'play', success: !f }); }); await until(() => cs.every(c => c.s.phase === 'missionResult'), 'mission result'); const r = cs[0].s.results[m];
-        assert.equal(r.fails, fails); assert.equal(r.ok, fails < (m === 3 && n >= 7 ? 2 : 1)); cs[0].tx({ t: 'next' }); await until(() => cs.every(c => c.s.phase !== 'missionResult'), 'next mission');
+        assert.equal(r.fails, fails); assert.equal(r.ok, fails < PLAN[n][2][m]); cs[0].tx({ t: 'next' }); await until(() => cs.every(c => c.s.phase !== 'missionResult'), 'next mission');
       }
       if (cs[0].s.phase === 'guess') {
         strikes++; assert.notEqual(roles, 'simple'); const sab = cs.find(c => c.s.me.power === 'saboteur'), wrong = cs.find(c => c !== sab), k = wrong.oops.length; wrong.tx({ t: 'strike', id: sab.s.me.id }); await until(() => wrong.oops.length > k, 'only the saboteur strikes');
@@ -68,10 +70,10 @@ function secrets(cs, tv, real) { // look at every message every screen ever got
   // nobody touches anything: the clocks must carry the game to an end by themselves (5 minutes pass in 0.3 s)
   let idle = 0;
   await serve(5098, { CLOCK_SPEED: .001 }, async () => {
-    for (const n of [5, 8, 10]) for (const roles of ['simple', 'navigator']) {
+    for (const n of [5, 12, 20]) for (const roles of ['simple', 'navigator']) {
       const { cs, tv } = await crew(n, roles); cs[0].tx({ t: 'start' }); await until(() => cs[0].s.phase !== 'lobby' && cs[0].s.me.face, 'started'); await until(() => cs.every(c => c.s.phase === 'end'), 'idle game ends', 30000);
       assert.equal(cs[0].s.winner, 'loyal'); assert.equal(cs[0].s.results.length, 3); assert(cs[0].raw.some(s => /filled at random/.test(s.notice || ''))); idle++; [...cs, tv].forEach(c => c.ws.close());
     }
   });
-  console.log(`PASS: ${games} full games (${wins.loyal} loyal wins, ${wins.spies} spy wins, ${stolen} of ${strikes} last strikes hit), ${idle} idle games finished by the clock, no secrets leaked.`);
+  console.log(`PASS: ${games} full games (${wins.loyal} crew wins, ${wins.spies} pirate wins, ${stolen} of ${strikes} last strikes hit), ${idle} idle games finished by the clock, no secrets leaked.`);
 })().catch(e => { console.error('FAIL', e); process.exit(1); });

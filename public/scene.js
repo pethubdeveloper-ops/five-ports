@@ -199,7 +199,7 @@ void main(){
   }
   function advance(dt) { T += dt; step(T - t0, dt); draw(); if (plan && !plan.told && T - t0 >= plan.out + plan.tail) { plan.told = 1; plan.done(); } }
   function frame(now) {
-    if (!running) return; raf = requestAnimationFrame(frame); let dt = (now - last) / 1000; if (fps30 && dt < .030) return; last = now; const real = dt; dt = Math.min(dt, .05);
+    if (!running) return; raf = requestAnimationFrame(frame); let dt = (now - last) / 1000; if (fps30 && dt < .030) return; last = now; const real = dt; dt = Math.min(dt, .6); while (dt > .05) { T += .05; dt -= .05; step(T - t0, .05); } // a slow phone skips pictures, not story
     advance(dt); if (ready && !document.hidden) { slow = lerp(slow, real, .08); if (slow > (fps30 ? .048 : .030) && q * Math.min(devicePixelRatio || 1, 2) > .66 && T - t0 > 1) { q *= .82; slow = .02; size(); } }
   }
   function start(m) { mode = m; t0 = T; fired = {}; parts = []; bolts = []; shake = 0; v.flash = 0; v.storm = 0; if (!running) { running = true; last = performance.now(); slow = .016; if (!window.SEA_FILM) raf = requestAnimationFrame(frame); } size(); }

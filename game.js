@@ -1,12 +1,22 @@
 // Five Ports rules. Everything secret (roles, open votes, mission cards) lives here, on the server.
 const { randomInt, randomUUID } = require('crypto');
 
-const TEAMS = { 5: [2, 3, 2, 3, 3], 6: [2, 3, 4, 3, 4], 7: [2, 3, 3, 4, 4], 8: [3, 4, 4, 5, 5], 9: [3, 4, 4, 5, 5], 10: [3, 4, 4, 5, 5] };
-const SPIES = { 5: 2, 6: 2, 7: 3, 8: 3, 9: 3, 10: 4 };
+// In this file "spy" means pirate and "loyal" means crew. Players only ever see Pirate and Crew.
+// One line per player count: how many pirates, how many sail on each mission, how many Sabotages sink it.
+const PLAN = {
+  5: [2, [2, 3, 2, 3, 3], [1, 1, 1, 1, 1]], 6: [2, [2, 3, 4, 3, 4], [1, 1, 1, 1, 1]], 7: [3, [2, 3, 3, 4, 4], [1, 1, 1, 2, 1]],
+  8: [3, [3, 4, 4, 5, 5], [1, 1, 1, 2, 1]], 9: [3, [3, 4, 4, 5, 5], [1, 1, 1, 2, 1]], 10: [4, [3, 4, 4, 5, 5], [1, 1, 1, 2, 1]],
+  11: [4, [4, 5, 5, 6, 6], [1, 1, 2, 2, 2]], 12: [5, [4, 5, 5, 6, 6], [1, 1, 2, 2, 2]], 13: [5, [4, 5, 6, 6, 7], [1, 1, 2, 2, 2]],
+  14: [5, [4, 5, 6, 7, 7], [1, 1, 2, 2, 2]], 15: [6, [5, 6, 6, 7, 8], [1, 2, 2, 3, 3]], 16: [6, [5, 6, 7, 8, 9], [1, 2, 2, 3, 3]],
+  17: [6, [5, 6, 7, 8, 9], [1, 2, 2, 3, 3]], 18: [7, [5, 6, 7, 8, 9], [1, 2, 2, 3, 3]], 19: [7, [5, 6, 7, 8, 9], [1, 2, 2, 3, 3]],
+  20: [8, [5, 6, 7, 8, 9], [1, 2, 2, 3, 3]]
+};
 const LOYAL_FACES = ['navigator', 'cook', 'bosun', 'lookout', 'surgeon', 'deckhand'];
 const SPY_FACES = ['smuggler', 'forger', 'stowaway', 'saboteur'];
-const MIN = 5, MAX = 10;
-// Special roles. 'navigator': one loyal player knows the spies, but the Saboteur gets one last strike at them.
+const PLAIN = { good: ['cook', 'bosun', 'surgeon', 'deckhand'], bad: ['forger', 'stowaway'] }; // portraits that may repeat in big games
+const MIN = 5, MAX = 20;
+const planFor = n => { n = Math.min(MAX, Math.max(MIN, n)); return { n, pirates: PLAN[n][0], sizes: PLAN[n][1], needs: PLAN[n][2] }; };
+// Special roles. 'navigator': one crew member knows the pirates, but the Captain (id 'saboteur') gets one last strike at them.
 // 'full' adds the Lookout, who sees the Navigator and the Smuggler without knowing which is which.
 const POWERS = { simple: [], navigator: ['navigator', 'saboteur'], full: ['navigator', 'saboteur', 'lookout', 'smuggler'] };
 const CHOICES = { roles: Object.keys(POWERS), minutes: [1, 2, 3, 5], sound: ['all', 'one'] };
@@ -43,7 +53,7 @@ class Game {
     name = String(name || '').replace(/[\u0000-\u001f\u007f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 14);
     need(name, 'Type your name first.');
     need(this.phase === 'lobby', 'This game has already started. Ask the host to go back to the lobby.');
-    need(this.players.length < MAX, 'This room is full (10 players).');
+    need(this.players.length < MAX, 'This room is full (20 players).');
     need(!this.players.some(p => p.name.toLowerCase() === name.toLowerCase()), 'Someone here already uses that name.');
     const p = { id: randomUUID().slice(0, 8), token: randomUUID(), name };
     this.players.push(p);
@@ -56,8 +66,8 @@ class Game {
     if (this.hostId === id) this.hostId = this.players[0] ? this.players[0].id : null;
   }
   get n() { return this.players.length; }
-  teamSize() { return TEAMS[this.n][this.mission]; }
-  failsNeeded(m) { return m === 3 && this.n >= 7 ? 2 : 1; }
+  teamSize() { return PLAN[this.n][1][this.mission]; }
+  failsNeeded(m) { return PLAN[this.n][2][m]; }
   leader() { return this.players[this.leaderIdx]; }
 
   start(by) {
@@ -65,8 +75,9 @@ class Game {
     need(this.phase === 'lobby', 'The game is already running.');
     need(this.n >= MIN, `You need at least ${MIN} players.`);
     const must = POWERS[this.opts.roles], first = list => { const s = shuffle(list); return [...s.filter(f => !must.includes(f)), ...s.filter(f => must.includes(f))]; }; // pop() deals special roles first
-    const order = shuffle(this.players), good = first(LOYAL_FACES), bad = first(SPY_FACES);
-    order.forEach((p, i) => { p.spy = i < SPIES[this.n]; p.face = p.spy ? bad.pop() : good.pop(); p.power = must.includes(p.face) ? p.face : null; p.ready = false; });
+    const more = k => [1, 2, 3].flatMap(() => shuffle(PLAIN[k])); // used only once every portrait is taken
+    const order = shuffle(this.players), good = [...more('good'), ...first(LOYAL_FACES)], bad = [...more('bad'), ...first(SPY_FACES)];
+    order.forEach((p, i) => { p.spy = i < PLAN[this.n][0]; p.face = p.spy ? bad.pop() : good.pop(); p.power = must.includes(p.face) ? p.face : null; p.ready = false; });
     Object.assign(this, { mission: 0, attempt: 1, leaderIdx: randomInt(this.n), results: [], log: [], team: [], votes: {}, cards: {}, last: null, winner: null, why: '', struck: null });
     this.go('roles');
   }
@@ -107,9 +118,9 @@ class Game {
   play(by, success) {
     need(this.phase === 'mission', 'The mission is over.');
     need(this.team.includes(by), 'You are not on this mission.');
-    need(typeof success === 'boolean', 'Choose Success or Fail.');
+    need(typeof success === 'boolean', 'Choose Help or Sabotage.');
     need(!(by in this.cards), 'You already played your card.');
-    need(success || this.find(by).spy, 'Loyal crew must play Success.');
+    need(success || this.find(by).spy, 'The crew must play Help.');
     this.cards[by] = success;
     if (Object.keys(this.cards).length === this.team.length) this.countCards();
   }
@@ -133,19 +144,19 @@ class Game {
       const good = this.results.filter(r => r.ok).length, bad = this.results.length - good;
       if (good === 3) {
         if (this.players.some(p => p.power === 'navigator')) return this.go('guess');
-        return this.finish('loyal', 'Three missions landed safely.');
+        return this.finish('loyal', 'Three ships landed safely.');
       }
-      if (bad === 3) return this.finish('spies', 'Three missions were sunk.');
+      if (bad === 3) return this.finish('spies', 'Three ships were sunk.');
       this.mission++; this.attempt = 1; this.pass(); this.newPick();
     } else need(false, 'Not yet.');
   }
   strike(by, id) { // the Saboteur's last chance
     need(this.phase === 'guess', 'Not yet.');
-    need(this.find(by).power === 'saboteur', 'Only the Saboteur can strike.');
-    const t = this.find(id); need(t && !t.spy, 'Choose someone who is not a spy.');
+    need(this.find(by).power === 'saboteur', 'Only the Pirate Captain can strike.');
+    const t = this.find(id); need(t && !t.spy, 'Choose someone who is not a pirate.');
     this.struck = t.id;
-    if (t.power === 'navigator') this.finish('spies', `The Saboteur found the Navigator: ${t.name}.`);
-    else this.finish('loyal', `The Saboteur struck ${t.name}, but the Navigator was ${this.players.find(p => p.power === 'navigator').name}.`);
+    if (t.power === 'navigator') this.finish('spies', `The Pirate Captain found the Navigator: ${t.name}.`);
+    else this.finish('loyal', `The Pirate Captain struck ${t.name}, but the Navigator was ${this.players.find(p => p.power === 'navigator').name}.`);
   }
   expire() { // time is up: do the fairest thing and keep sailing
     switch (this.phase) {
@@ -157,9 +168,9 @@ class Game {
       }
       case 'vote': this.missed = this.players.filter(p => !(p.id in this.votes)).map(p => p.id); this.missed.forEach(id => { this.votes[id] = true; });
         this.countVotes(); this.say('Time ran out. Missing votes counted as Approve.'); break;
-      case 'mission': this.team.forEach(id => { if (!(id in this.cards)) this.cards[id] = true; }); this.countCards(); this.say('Time ran out. Missing cards counted as Success.'); break;
+      case 'mission': this.team.forEach(id => { if (!(id in this.cards)) this.cards[id] = true; }); this.countCards(); this.say('Time ran out. Missing cards counted as Help.'); break;
       case 'voteResult': case 'missionResult': this.advance(); break;
-      case 'guess': this.finish('loyal', 'The Saboteur ran out of time.'); break;
+      case 'guess': this.finish('loyal', 'The Pirate Captain ran out of time.'); break;
       default: this.deadline = 0;
     }
   }
@@ -185,9 +196,9 @@ class Game {
       me: me ? { id: me.id, name: me.name } : null, opts: this.opts,
       left: this.deadline ? Math.max(0, this.deadline - Date.now()) : null, notice: this.notice, noticeId: this.noticeId
     };
-    if (g === 'lobby') return v;
+    if (g === 'lobby') { v.plan = planFor(this.n); return v; }
     Object.assign(v, {
-      sizes: TEAMS[this.n], spyCount: SPIES[this.n], twoFails: this.n >= 7, mission: this.mission, attempt: this.attempt,
+      sizes: PLAN[this.n][1], needs: PLAN[this.n][2], spyCount: PLAN[this.n][0], mission: this.mission, attempt: this.attempt,
       leaderId: this.leader().id, team: this.team, results: this.results, log: this.log
     });
     if (me) {
@@ -206,4 +217,4 @@ class Game {
   }
 }
 Game.speed = 1; // tests make the clocks run faster
-module.exports = { Game, Oops, TEAMS, SPIES };
+module.exports = { Game, Oops, PLAN };

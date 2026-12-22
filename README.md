@@ -1,6 +1,6 @@
 # Five Ports
 
-A hidden-role party game for 5 to 10 players. Everyone plays on their own phone. A TV or laptop can show the shared map.
+A hidden-role party game for 5 to 20 players. Everyone plays on their own phone. A TV or laptop can show the shared map.
 
 ## Run it
 
@@ -11,13 +11,34 @@ Needs Node 18 or newer.
 
 Then open http://localhost:5000. The port can be changed with the `PORT` environment variable.
 
-`npm test` plays 36 full games with simulated players, six of them with players who never respond, and checks that no screen ever receives a secret it should not have.
+`npm test` plays 54 full games with simulated players, six of them with players who never respond, and checks that no screen ever receives a secret it should not have.
 
 ## What the host can set
 
-- **Roles.** Simple (loyal and spies only), Navigator (the Navigator knows the spies, and the Saboteur gets one strike at the end) or Full crew (adds the Lookout and the Smuggler).
-- **Time for each step.** 1, 2, 3 or 5 minutes. The game moves on as soon as everyone has answered. If time runs out, the crew is filled at random, a missing vote counts as Approve, and a missing mission card counts as Success.
+- **Roles.** Simple (crew and pirates only), Navigator (the Navigator knows the pirates, and the Pirate Captain gets one strike at the end) or Full crew (adds the Lookout and the Smuggler).
+- **Time for each step.** 1, 2, 3 or 5 minutes. The game moves on as soon as everyone has answered. If time runs out, the crew is filled at random, a missing vote counts as Approve, and a missing mission card counts as Help.
 - **Sound.** On every phone, or on one device only for playing in the same room.
+
+## Numbers for each group size
+
+| Players | Pirates | Who sails, rounds 1 to 5 | Sabotages needed |
+|---|---|---|---|
+| 5 | 2 | 2, 3, 2, 3, 3 | 1, 1, 1, 1, 1 |
+| 6 | 2 | 2, 3, 4, 3, 4 | 1, 1, 1, 1, 1 |
+| 7 | 3 | 2, 3, 3, 4, 4 | 1, 1, 1, 2, 1 |
+| 8 | 3 | 3, 4, 4, 5, 5 | 1, 1, 1, 2, 1 |
+| 9 | 3 | 3, 4, 4, 5, 5 | 1, 1, 1, 2, 1 |
+| 10 | 4 | 3, 4, 4, 5, 5 | 1, 1, 1, 2, 1 |
+| 11 | 4 | 4, 5, 5, 6, 6 | 1, 1, 2, 2, 2 |
+| 12 | 5 | 4, 5, 5, 6, 6 | 1, 1, 2, 2, 2 |
+| 13 | 5 | 4, 5, 6, 6, 7 | 1, 1, 2, 2, 2 |
+| 14 | 5 | 4, 5, 6, 7, 7 | 1, 1, 2, 2, 2 |
+| 15 | 6 | 5, 6, 6, 7, 8 | 1, 2, 2, 3, 3 |
+| 16 | 6 | 5, 6, 7, 8, 9 | 1, 2, 2, 3, 3 |
+| 17 | 6 | 5, 6, 7, 8, 9 | 1, 2, 2, 3, 3 |
+| 18 | 7 | 5, 6, 7, 8, 9 | 1, 2, 2, 3, 3 |
+| 19 | 7 | 5, 6, 7, 8, 9 | 1, 2, 2, 3, 3 |
+| 20 | 8 | 5, 6, 7, 8, 9 | 1, 2, 2, 3, 3 |
 
 ## Play in the same room (free)
 
@@ -54,7 +75,7 @@ Any Node.js host that runs one always-on server works, such as a Render web serv
 
 ## Good to know
 
-- Roles, open votes and mission cards stay on the server. Loyal phones are never told who the spies are.
+- Roles, open votes and mission cards stay on the server. Crew phones are never told who the pirates are.
 - If a phone locks, refreshes or loses signal, it returns to the same seat. The seat is remembered by that phone's browser.
 - Rooms live in memory. Restarting, redeploying or a sleeping server ends games in progress. Empty rooms are removed after 3 hours.
 - No accounts and no database. Only a nickname is asked for.
