@@ -333,5 +333,5 @@ function netNote() { const old = document.querySelector('.net'); if (old) old.re
 async function keepAwake() { try { if (state && !wake && navigator.wakeLock && !document.hidden) { wake = await navigator.wakeLock.request('screen'); wake.addEventListener('release', () => { wake = null; }); } } catch { wake = null; } }
 addEventListener('keydown', e => { if (e.key === 'Escape') { if (cine) cine.skip(); else if (sheet) { sheet = null; const s = document.querySelector('.sheet'); if (!state && s) s.remove(); render(); } } });
 $app.addEventListener('click', () => { if (!state && !sheet) { const s = document.querySelector('.sheet'); if (s) s.remove(); } });
-setInterval(() => { if (state && ws && ws.readyState === 1) ws.send('{"t":"hi"}'); }, 4 * 60 * 1000);
+setInterval(() => { if (state && ws && ws.readyState === 1) ws.send('{"t":"hi"}'); }, 25 * 1000);
 Sea.init($sea); Sea.onSfx((n, v) => Sound.fx(n, v)); Sound.music('jig'); render(); connect();

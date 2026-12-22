@@ -11,8 +11,9 @@ class C {
 }
 async function until(f, why, ms = 6000) { const t = Date.now(); while (Date.now() - t < ms) { if (f()) return; await sleep(4); } throw new Error('timed out: ' + why); }
 async function serve(port, env, body) {
-  URL_ = `ws://127.0.0.1:${port}/ws`; const srv = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, PORT: port, MSG_BUDGET: 1e6, ...env }, stdio: ['ignore', 'ignore', 'inherit'] });
-  try { await sleep(700); await body(); } finally { srv.kill(); }
+  URL_ = `ws://127.0.0.1:${port}/ws`; const W = process.env.WRANGLER; // set it to a wrangler program to test the Cloudflare version
+  const srv = W ? spawn(W, ['dev', '--port', port, '--ip', '127.0.0.1', '--persist-to', `/tmp/fp-${port}-${Date.now()}`, '--var', 'MSG_BUDGET:1000000', ...Object.entries(env).flatMap(([k, v]) => ['--var', `${k}:${v}`])], { cwd: path.join(__dirname, '..'), stdio: 'ignore', detached: true }) : spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, PORT: port, MSG_BUDGET: 1e6, ...env }, stdio: ['ignore', 'ignore', 'inherit'] });
+  try { await sleep(W ? 12000 : 700); await body(); } finally { if (W) process.kill(-srv.pid); else srv.kill(); }
 }
 async function crew(n, roles) {
   const cs = []; for (let i = 0; i < n; i++) { const c = new C(); await c.open(); cs.push(c); }

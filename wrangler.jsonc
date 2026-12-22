@@ -1,0 +1,11 @@
+{
+  // Settings for publishing on Cloudflare. Change "name" if you want another address: https://NAME.YOURNAME.workers.dev
+  "name": "five-ports",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/ws", "/qr.svg", "/health"] },
+  "durable_objects": { "bindings": [{ "name": "HARBOUR", "class_name": "Harbour" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Harbour"] }]
+}

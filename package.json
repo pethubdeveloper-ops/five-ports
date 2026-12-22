@@ -7,7 +7,8 @@
   "scripts": {
     "start": "node server.js",
     "test": "node test/game.test.js",
-    "online": "node play-online.js"
+    "online": "node play-online.js",
+    "publish-online": "npx --yes wrangler@4.176.2 login && npx --yes wrangler@4.176.2 deploy"
   },
   "engines": {
     "node": ">=18"

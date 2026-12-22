@@ -1,5 +1,5 @@
 // Five Ports rules. Everything secret (roles, open votes, mission cards) lives here, on the server.
-const { randomInt, randomUUID } = require('crypto');
+const { randomInt, randomUUID } = require('node:crypto');
 
 // In this file "spy" means pirate and "loyal" means crew. Players only ever see Pirate and Crew.
 // One line per player count: how many pirates, how many sail on each mission, how many Sabotages sink it.
@@ -53,6 +53,7 @@ class Game {
     this.deadline = s ? Date.now() + s * 1000 * Game.speed : 0;
   }
   say(text) { this.notice = text; this.noticeId++; }
+  static from(data) { return Object.assign(new Game(data.code), data); } // a saved game comes back exactly as it was
   find(id) { return this.players.find(p => p.id === id); }
   byToken(t) { return typeof t === 'string' && this.players.find(p => p.token === t); }
 

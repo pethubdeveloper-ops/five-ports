@@ -59,16 +59,25 @@ If the browser shows Cloudflare error 1033, the laptop is not connected to Cloud
 
 The link is new each time and works only while the laptop is on and the window is open. It is a free Cloudflare testing service with no uptime promise. If winget is missing, download `cloudflared` for Windows from Cloudflare's downloads page, rename it `cloudflared.exe` and put it in this folder.
 
-## Permanent link
+## Publish it on the internet (free, works with the laptop off)
 
-Any Node.js host that runs one always-on server works, such as a Render web service (build `npm install`, start `npm start`, health check `/health`). Render may ask for a payment card even on its Free plan.
+1. Install Node.js (LTS) from nodejs.org.
+2. Windows: double-click `publish-to-internet-windows.bat`. Mac or Linux: run `npm install`, then `npm run publish-online`.
+3. Your browser opens. Sign in to Cloudflare or create a free account, confirm your email, and press Allow.
+4. If it asks for a workers.dev name, type a short one. Your link is `https://five-ports.YOURNAME.workers.dev` and it never changes.
+
+To update the game later, run the same file again. Games in progress are kept, but publish between games to be safe.
+
+It runs on the Cloudflare Workers free plan (`worker.js`, `wrangler.jsonc`). If the free daily limit is ever reached, the game stops until 00:00 UTC. The free plan does not charge for extra use.
 
 ## How it is built
 
 | File | What it does |
 |---|---|
 | `game.js` | All rules and secrets. `view()` decides what each screen may know. |
-| `server.js` | Web server, rooms, live connections, QR codes |
+| `rooms.js` | Rooms and messages, shared by both servers |
+| `server.js` | The laptop server |
+| `worker.js` | The Cloudflare server |
 | `public/app.js` | Phone and big-screen interface |
 | `public/scene.js` | The painted sea, the safe landing and the sinking |
 | `public/sound.js` | Music and sound effects |
@@ -78,7 +87,7 @@ Any Node.js host that runs one always-on server works, such as a Render web serv
 
 - Roles, open votes and mission cards stay on the server. Crew phones are never told who the pirates are.
 - If a phone locks, refreshes or loses signal, it returns to the same seat. The seat is remembered by that phone's browser.
-- Rooms live in memory. Restarting, redeploying or a sleeping server ends games in progress. Empty rooms are removed after 3 hours.
+- On the laptop, rooms live in memory, so restarting ends games in progress. On Cloudflare they are saved. Empty lobbies are removed after 20 minutes and empty games after 3 hours.
 - No accounts and no database. Only a nickname is asked for.
 - Big screen: open the site on a TV or laptop, type the room code and choose "Show the map on a TV or laptop".
 
