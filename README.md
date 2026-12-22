@@ -66,7 +66,7 @@ The link is new each time and works only while the laptop is on and the window i
 3. Your browser opens. Sign in to Cloudflare or create a free account, confirm your email, and press Allow.
 4. If it asks for a workers.dev name, type a short one. Your link is `https://five-ports.YOURNAME.workers.dev` and it never changes.
 
-To update the game later, run the same file again. Games in progress are kept, but publish between games to be safe.
+To update the game later, double-click `update-and-publish-windows.bat`. It downloads the newest version from GitHub and publishes it to the same link. Games in progress are kept, but publish between games to be safe.
 
 It runs on the Cloudflare Workers free plan (`worker.js`, `wrangler.jsonc`). If the free daily limit is ever reached, the game stops until 00:00 UTC. The free plan does not charge for extra use.
 
@@ -79,7 +79,7 @@ It runs on the Cloudflare Workers free plan (`worker.js`, `wrangler.jsonc`). If 
 | `server.js` | The laptop server |
 | `worker.js` | The Cloudflare server |
 | `public/app.js` | Phone and big-screen interface |
-| `public/scene.js` | The painted sea, the safe landing and the sinking |
+| `public/scene.js` | The painted sea, the safe landing, the sinking and the story film |
 | `public/sound.js` | Music and sound effects |
 | `public/style.css` | Look and layout |
 

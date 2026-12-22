@@ -1,7 +1,7 @@
 'use strict';
 /* Music and effects. Browsers only allow sound after the first tap, so everything waits for that. */
 const Sound = (() => {
-  const LOOPS = { jig: 68.352, tense: 45.714286, sea: 8 }, LEVEL = { jig: .30, tense: .30, sea: .16 };
+  const LOOPS = { jig: 68.352, tense: 45.714286, sea: 8, lament: 66.206897 }, LEVEL = { jig: .30, tense: .30, sea: .16, lament: .36 };
   const FX = { boom: [.25, 4.2], crack: [4.7, 1.227], thunder: [6.177, 5], splash: [11.427, 2.2], flip: [13.877, .16], stamp: [14.287, .4], tick: [14.937, .08], bell: [15.267, 2.8], gold: [18.317, 1.18], gulls: [19.747, 2.16], cannon: [22.157, 1.6], deep: [24.007, 3.8], creak: [28.057, 1.55], swoosh: [29.857, .9] };
   const DELAY = .026; // mp3 files start with a few silent milliseconds
   let ctx, out, bufs = {}, playing = {}, want = '', allowed = true, sting;
