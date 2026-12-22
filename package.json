@@ -1,0 +1,10 @@
+{
+  "name": "five-ports",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Five Ports: a hidden-role party game for 5 to 10 players on their own phones",
+  "main": "server.js",
+  "scripts": { "start": "node server.js", "test": "node test/game.test.js" },
+  "engines": { "node": ">=18" },
+  "dependencies": { "qrcode": "^1.5.3", "ws": "^8.17.1" }
+}
