@@ -19,6 +19,7 @@ Then open http://localhost:5000. The port can be changed with the `PORT` environ
 - **Spyglass.** After rounds 2, 3 and 4, its holder secretly sees if one player is Crew or Pirate, then that player holds it.
 - **Time for each step.** 1, 2, 3 or 5 minutes. The game moves on as soon as everyone has answered. If time runs out, the crew is filled at random, a missing vote counts as Approve, and a missing mission card counts as Help.
 - **Sound.** On every phone, or on one device only for playing in the same room.
+- **Voice chat.** On or off. Players start with their mic off and turn it on themselves. It needs an https link (the internet version or `play-online`), and is off when sound plays on one device.
 
 ## Numbers for each group size
 
@@ -80,7 +81,8 @@ It runs on the Cloudflare Workers free plan (`worker.js`, `wrangler.jsonc`). If 
 | `worker.js` | The Cloudflare server |
 | `public/app.js` | Phone and big-screen interface |
 | `public/scene.js` | The painted sea, the safe landing, the sinking and the story film |
-| `public/sound.js` | Music and sound effects |
+| `public/sound.js` | Music, sound effects and volume |
+| `public/voice.js`, `public/voice-worklet.js` | Voice chat: microphone, compression, playback. Voices pass through the server to the same room and are never stored |
 | `public/style.css` | Look and layout |
 
 ## Good to know

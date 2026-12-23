@@ -50,11 +50,11 @@ export class Harbour extends DurableObject {
   rest() { if (!this.clocks || this.rooms.socks.size) return; this.clocks.forEach(clearInterval); this.clocks = null; this.save(); }
   fetch() {
     if (this.rooms.socks.size >= 2000) return new Response('Full', { status: 503 });
-    const [client, ws] = Object.values(new WebSocketPair()); ws.accept();
+    const [client, ws] = Object.values(new WebSocketPair()); ws.binaryType = 'arraybuffer'; ws.accept();
     let over = false; const end = () => { if (over) return; over = true; this.rooms.close(s); this.rest(); };
-    const s = { raw: t => { if (!over) try { ws.send(t); } catch { /* it is closing */ } }, shut: () => { try { ws.close(1000, 'bye'); } catch { /* already closed */ } end(); } };
+    const s = { raw: t => { if (!over) try { ws.send(t); } catch { /* it is closing */ } }, sound: b => { if (!over) try { ws.send(b); } catch { /* it is closing */ } }, shut: () => { try { ws.close(1000, 'bye'); } catch { /* already closed */ } end(); } };
     this.rooms.open(s); this.wake();
-    ws.addEventListener('message', e => { if (typeof e.data === 'string' && e.data.length <= 2048) this.rooms.message(s, e.data); });
+    ws.addEventListener('message', e => { if (typeof e.data !== 'string') { if (e.data.byteLength <= 600) this.rooms.voice(s, new Uint8Array(e.data)); } else if (e.data.length <= 2048) this.rooms.message(s, e.data); });
     ws.addEventListener('close', () => { try { ws.close(); } catch { /* already closed */ } end(); }); ws.addEventListener('error', end);
     return new Response(null, { status: 101, webSocket: client });
   }

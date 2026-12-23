@@ -31,7 +31,7 @@ function toast(m) { $toast.textContent = m; $toast.classList.add('show'); clearT
 function tx(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); else toast('Reconnecting. Try again in a moment.'); }
 
 function connect() {
-  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws'); ws.binaryType = 'arraybuffer';
   ws.onopen = () => {
     online = true; tries = 0;
     if (watching) tx({ t: 'watch', code: watching });
@@ -39,10 +39,11 @@ function connect() {
     render();
   };
   ws.onmessage = ev => {
+    if (typeof ev.data !== 'string') { const n = new Uint8Array(ev.data, 0, 1)[0], v = state && state.voice.find(x => x.n === n); if (v && state.me) Voice.receive(ev.data, v.id); return; }
     const m = JSON.parse(ev.data);
     if (m.t === 'state') take(m.s);
-    else if (m.t === 'seat') { save({ code: m.code, token: m.token }); history.replaceState(null, '', '/?room=' + m.code); }
-    else if (m.t === 'gone') { save(null); state = null; watching = null; sheet = null; history.replaceState(null, '', '/'); render(); }
+    else if (m.t === 'seat') { save({ code: m.code, token: m.token }); history.replaceState(null, '', '/?room=' + m.code); if (Voice.on) tx({ t: 'voice', on: true }); }
+    else if (m.t === 'gone') { Voice.drop(); save(null); state = null; watching = null; sheet = null; history.replaceState(null, '', '/'); render(); }
     else if (m.t === 'oops') { toast(m.msg); if (watching && !state) { watching = null; render(); } }
   };
   ws.onclose = () => { online = false; render(); setTimeout(connect, Math.min(8000, 500 * 2 ** tries++)); };
@@ -53,6 +54,7 @@ function take(s) {
   if (s.notice && s.noticeId !== lastNotice && !first) toast(s.notice);
   lastNotice = s.noticeId;
   Sound.allow(s.opts.sound === 'all' || (s.me ? s.me.id === s.hostId && !s.screens : true));
+  if (Voice.on && !canTalk()) { Voice.drop(); toast('The host turned voice chat off.'); }
   if (story && was !== s.phase && s.phase !== 'lobby') closeStory();
   if (s.phase === 'lobby') seenResult = null;
   const id = s.results ? s.results.length : 0;
@@ -138,9 +140,42 @@ function tickClock() {
   if (hot && s <= 10 && s > 0 && s !== lastTick) { lastTick = s; Sound.fx('tick', .8); }
 }
 setInterval(tickClock, 200);
-const spk = () => h('button.ic', { type: 'button', 'aria-label': Sound.muted ? 'Turn sound on' : 'Turn sound off', 'aria-pressed': String(!Sound.muted), onclick: () => { Sound.toggle(); if (!Sound.muted && !Sound.allowed) toast('The host set sound to play on one device only.'); render(); } }, svg(Sound.muted || !Sound.allowed ? 'M4 9v6h4l5 4V5L8 9zM16.500 9.500l5 5M21.500 9.500l-5 5' : 'M4 9v6h4l5 4V5L8 9zM16.500 8.500a5 5 0 0 1 0 7M19 6a8.500 8.500 0 0 1 0 12'));
+/* ---------- voice and volume ---------- */
+const canTalk = () => !!(state && state.me && state.opts.voice && state.opts.sound === 'all');
+const MIC = 'M12 3.500a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0v-5a3 3 0 0 0-3-3zM5.500 11a6.500 6.500 0 0 0 13 0M12 17.500V21M8.500 21h7', NOMIC = MIC + 'M4 3l16 18';
+Voice.wire(b => { if (ws && ws.readyState === 1 && ws.bufferedAmount < 60000) ws.send(b); }, () => { tx({ t: 'voice', on: false }); toast('Your mic was turned off by the phone.'); render(); });
+Sound.keepWhen(() => Voice.on);
+async function flipMic() {
+  if (Voice.busy) return;
+  if (Voice.on) { Voice.mute(); tx({ t: 'voice', on: false }); render(); return; }
+  try { await Voice.start(); if (!canTalk()) { Voice.drop(); return render(); } tx({ t: 'voice', on: true }); toast('Your mic is on. Everyone in this room can hear you.'); }
+  catch (e) { toast(e.message === 'secure' ? 'Voice chat needs the internet link that starts with https.' : e.name === 'NotAllowedError' ? 'The mic is blocked. Allow the microphone for this site in your browser settings.' : e.name === 'NotFoundError' ? 'No microphone was found.' : 'The mic could not start. Close other apps that use it and try again.'); }
+  render();
+}
+const micBtn = () => !canTalk() ? null : h('button.ic.mic' + (Voice.on ? '.live' : ''), { type: 'button', 'aria-label': Voice.on ? 'Turn my mic off' : 'Turn my mic on', 'aria-pressed': String(Voice.on), onclick: flipMic }, svg(Voice.on ? MIC : NOMIC));
+function slider(k, name, hint) {
+  const out = h('output', null, Sound.level(k) + '%'), id = 'vol-' + k;
+  const el = h('input', { type: 'range', id, min: 0, max: 100, step: 1, value: Sound.level(k), style: `--v:${Sound.level(k)}%`, oninput: () => { Sound.setLevel(k, +el.value); out.textContent = el.value + '%'; el.style.setProperty('--v', el.value + '%'); }, onchange: () => { if (k === 'fx') Sound.fx('bell', .6); } });
+  return h('div.vol', null, h('label', { for: id }, name), out, el, hint ? h('p.muted', null, hint) : null);
+}
+function voiceBox() { // the part of the settings that changes while people come and go
+  if (!state || !state.me) return h('div.vbox', null, h('p.muted', null, 'Voice chat starts inside a room.'));
+  if (!canTalk()) return h('div.vbox', null, h('p.muted', null, state.opts.voice ? 'Voice chat is off while sound plays on one device only.' : 'The host turned voice chat off.'));
+  const others = state.voice.filter(v => v.id !== state.me.id && P(v.id));
+  return h('div.vbox', null, btn(Voice.on ? 'Turn my mic off' : 'Turn my mic on', flipMic, Voice.on ? '.line' : ''), Voice.on ? h('div.meter', { 'aria-hidden': 'true' }, h('i')) : null,
+    others.length ? h('ul.mics', null, others.map(v => h('li', null, h('span', null, P(v.id).name), h('button.textbtn', { type: 'button', onclick: () => { Voice.silence(v.id); render(); } }, Voice.silenced(v.id) ? 'Hear again' : 'Silence')))) : h('p.muted', null, 'Nobody else has a mic on.'));
+}
+function openSound() { sheet = 'sound'; redrawSheet(); }
+setInterval(() => { // glow around whoever is talking
+  const me = state && state.me && state.me.id, t = me ? Voice.talking() : []; if (Voice.speaking) t.push(me);
+  let shown = 0; document.querySelectorAll('[data-p]').forEach(e => { const on = t.includes(e.dataset.p); e.classList.toggle('talk', on); if (on) shown++; });
+  Sound.duck(t.some(i => i !== me)); const hide = sheet || (!cine && !story && shown), names = t.filter(i => i !== me && state && P(i)).map(i => P(i).name), k = $('talk');
+  k.textContent = names.length && !hide ? list(names.slice(0, 3)) : ''; k.className = k.textContent ? 'show' : '';
+  const b = document.querySelector('.ic.mic'); if (b) b.style.setProperty('--l', Voice.level.toFixed(2)); const m = document.querySelector('.meter i'); if (m) m.style.transform = `scaleX(${Math.max(.02, Voice.level)})`;
+}, 110);
+const spk = () => h('button.ic', { type: 'button', 'aria-label': 'Sound and voice settings', onclick: openSound }, svg(Sound.muted || !Sound.allowed ? 'M4 9v6h4l5 4V5L8 9zM16.500 9.500l5 5M21.500 9.500l-5 5' : 'M4 9v6h4l5 4V5L8 9zM16.500 8.500a5 5 0 0 1 0 7M19 6a8.500 8.500 0 0 1 0 12'));
 function svg(d) { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-hidden', 'true'); const p = document.createElementNS(s.namespaceURI, 'path'); p.setAttribute('d', d); s.append(p); return s; }
-function bar() { return h('header.bar', null, h('span.rm', null, h('b', null, state.code), h('span.who', null, state.me ? state.me.name : 'Big screen')), clock(), h('span.ics', null, spk())); }
+function bar() { return h('header.bar', null, h('span.rm', null, h('b', null, state.code), h('span.who', null, state.me ? state.me.name : 'Big screen')), clock(), h('span.ics', null, micBtn(), spk())); }
 
 function map() {
   const s = state, over = s.phase === 'end' || s.phase === 'guess', shown = cine ? s.results.length - 1 : s.results.length, at = Math.min(4, over ? s.results.length - 1 : s.mission);
@@ -160,9 +195,9 @@ function crew(o = {}) {
   return h('ul.crew' + (o.big ? '.big' : ''), { style: `--rows:${Math.ceil(state.players.length / 2)};--rows3:${Math.ceil(state.players.length / 3)};--rows4:${Math.ceil(state.players.length / 4)}` }, state.players.map((p, i) => {
     const sel = 'sel' in o ? o.sel === p.id : state.team && state.team.includes(p.id) && !['end', 'guess', 'roles'].includes(state.phase);
     const seen = state.me && state.me.sees && o.eyes !== false && peek && state.me.sees.includes(p.id);
-    const cls = (sel ? '.sel' : '') + (p.online ? '' : '.off') + (seen ? '.seen' : '') + (state.phase === 'guess' && p.spy ? '.pir' : ''), can = o.pick && (!o.can || o.can(p));
+    const cls = (state.voice.some(v => v.id === p.id) ? '.hasmic' : '') + (sel ? '.sel' : '') + (p.online ? '' : '.off') + (seen ? '.seen' : '') + (state.phase === 'guess' && p.spy ? '.pir' : ''), can = o.pick && (!o.can || o.can(p));
     const body = [p.id === state.leaderId && !['end', 'guess', 'roles', 'lobby'].includes(state.phase) ? art('wheel.webp', 'Leader') : null, h('span.nm', null, p.name + (isMe(p.id) ? ' (you)' : '')), o.tag ? o.tag(p, i) : !p.online ? tag('.wait', 'Offline', 'off') : null];
-    return h('li', null, can ? h('button.pl' + cls, { type: 'button', 'aria-pressed': String(!!sel), onclick: () => o.pick(p.id) }, body) : h('div.pl' + cls, null, body));
+    return h('li', null, can ? h('button.pl' + cls, { type: 'button', 'data-p': p.id, 'aria-pressed': String(!!sel), onclick: () => o.pick(p.id) }, body) : h('div.pl' + cls, { 'data-p': p.id }, body));
   }));
 }
 const doneTag = (yes, only) => p => only && !only.includes(p.id) ? null : state.done.includes(p.id) ? tag('.done', yes, '✓') : tag('.wait', p.online ? 'Waiting' : 'Offline', p.online ? '…' : 'off');
@@ -196,12 +231,15 @@ function sheets() {
   const body = {
     role: () => [h('h2', null, 'Your secret role'), roleCard()],
     votes: () => [h('h2', null, 'Past votes'), h('div.log', null, state.log && state.log.length ? state.log.slice().reverse().map(l => h('div.logrow', null, h('b', null, `Mission ${l.mission + 1}, vote ${l.attempt}: ${l.passed ? 'approved' : 'rejected'}`), h('div', null, `${P(l.leader).name} picked ${list(l.team.map(i => P(i).name))}`), h('div', null, 'Rejected by: ' + (list(Object.keys(l.votes).filter(i => !l.votes[i]).map(i => P(i).name)) || 'nobody')))) : h('p.muted', null, 'No votes yet.'))],
-    menu: () => [h('h2', null, 'Menu'), btn(Sound.muted ? 'Turn sound on' : 'Turn sound off', () => { Sound.toggle(); render(); }, '.line'), iHost() ? pick('Sound plays on', 'sound', [['all', 'Every phone'], ['one', 'One device']]) : null, btn('How to play', () => { sheet = 'rules'; render(); }, '.line'), btn('Read the story', openStory, '.line'), iHost() && state.phase !== 'lobby' && state.phase !== 'end' ? btn('Stop this game', () => { sheet = 'stop'; render(); }, '.line') : null],
+    sound: () => [h('h2', null, 'Sound and voice'), slider('music', 'Background music'), slider('fx', 'Sound effects'), slider('voice', 'Other players\' voices'), slider('mic', 'My mic', 'How loud the others hear you.'),
+      h('button.sw', { type: 'button', role: 'switch', 'aria-checked': String(!Sound.muted), onclick: e => { const m = Sound.toggle(); e.currentTarget.setAttribute('aria-checked', String(!m)); if (!m && !Sound.allowed) toast('The host set sound to play on one device only.'); render(); } }, h('span', null, h('b', null, 'Game sound'), 'Music and effects. Voices stay on.'), h('i')),
+      h('h2', null, 'Voice chat'), voiceBox(), h('p.muted', null, 'Earphones stop echo. In the same room, keep your mics off. Voices are not recorded.')],
+    menu: () => [h('h2', null, 'Menu'), btn('Sound and voice', openSound, '.line'), iHost() ? pick('Voice chat', 'voice', [[true, 'On'], [false, 'Off']]) : null, iHost() ? pick('Sound plays on', 'sound', [['all', 'Every phone'], ['one', 'One device']]) : null, btn('How to play', () => { sheet = 'rules'; render(); }, '.line'), btn('Read the story', openStory, '.line'), iHost() && state.phase !== 'lobby' && state.phase !== 'end' ? btn('Stop this game', () => { sheet = 'stop'; render(); }, '.line') : null],
     stop: () => [h('h2', null, 'Stop this game?'), h('p', null, 'Everyone goes back to the lobby and the roles are thrown away.'), btn('Yes, stop the game', () => { sheet = null; tx({ t: 'lobby' }); }, '.line')],
     rules: () => [h('div.seg.tabsw', null, h('div', { role: 'tablist' }, [['play', 'How to play'], ['roles', 'Special roles']].map(([k, t]) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(rulesTab === k), 'aria-pressed': String(rulesTab === k), onclick: () => { rulesTab = k; Sound.fx('flip', .5); redrawSheet(); } }, t)))),
       rulesTab === 'roles' ? h('ul.folk', null, Object.entries(WHO).map(([k, w]) => h('li' + (w.bad ? '.bad' : ''), null, art(k + '.jpg', ''), h('div', null, h('h3', null, face(k), h('span.side', null, w.bad ? 'Pirate' : 'Crew')), h('p', null, h('b', null, 'Knows: '), w.knows), h('p', null, h('b', null, 'Your job: '), w.job), h('p', null, h('b', null, 'Careful: '), w.care), h('p.muted', null, w.when))))) : h('ol.rules', null, [['Roles', 'Everyone gets a secret card. Pirates know each other. The crew only knows how many there are.'], ['Team', 'The leader picks who sails. Talk it over: who do you trust?'], ['Vote', 'Everyone votes at the same time. A tie is a rejection. If five teams in a row are rejected, the pirates win.'], ['Mission', 'The team plays Help or Sabotage in secret. The crew must play Help. The map shows how many Sabotages the pirates need to sink each ship.'], ['Spyglass', 'If the host turned it on: after rounds 2, 3 and 4, its holder secretly sees if one player is Crew or Pirate. That player holds it next.'], ['Win', 'Three safe ships and the crew wins. Three sunk ships and the pirates win.'], ['Last strike', 'If the Navigator is on board and the crew wins, the Pirate Captain gets one guess at who it is. A right guess steals the win.']].map(([a, b]) => h('li', null, h('b', null, a + '. '), b)))]
   }[sheet]();
-  return h('div.sheet', { onclick: e => { if (e.target === e.currentTarget) close(); } }, h('div.panel', { role: 'dialog', 'aria-modal': 'true' }, h('div.pbody', null, body), btn(sheet === 'stop' ? 'Keep playing' : 'Close', close)));
+  return h('div.sheet', { 'data-kind': sheet, onclick: e => { if (e.target === e.currentTarget) close(); } }, h('div.panel', { role: 'dialog', 'aria-modal': 'true' }, h('div.pbody', null, body), btn(sheet === 'stop' ? 'Keep playing' : 'Close', close)));
 }
 function pick(label, k, opts) { return h('fieldset.seg', null, h('legend', null, label), h('div', null, opts.map(([v, t]) => h('button', { type: 'button', 'aria-pressed': String(state.opts[k] === v), onclick: () => tx({ t: 'set', k, v }) }, t)))); }
 
@@ -250,7 +288,7 @@ function home() {
     h('div.form', null, h('div', null, h('label', { for: 'name' }, 'Your name'), name),
       h('div.or', null, h('div', null, h('label', { for: 'code' }, 'Room code'), code), btn('Join', go)),
       btn('Create a new room', () => tx({ t: 'create', name: name.value }), '.line'),
-      h('div.two', null, link('How to play', () => { sheet = 'rules'; $app.append(sheets()); }), link('Show on a TV', () => { if (code.value.trim().length !== 4) return toast('Type the room code first, then open the big screen.'); watching = code.value.toUpperCase(); tx({ t: 'watch', code: watching }); }))));
+      h('div.two', null, link('How to play', () => { sheet = 'rules'; $app.append(sheets()); }), link('Sound', openSound), link('Show on a TV', () => { if (code.value.trim().length !== 4) return toast('Type the room code first, then open the big screen.'); watching = code.value.toUpperCase(); tx({ t: 'watch', code: watching }); }))));
 }
 const flick = (k, name, text) => h('button.sw', { type: 'button', role: 'switch', 'aria-checked': String(state.opts[k]), onclick: () => tx({ t: 'set', k, v: !state.opts[k] }) }, h('span', null, h('b', null, name), text), h('i'));
 function planCard(p, n) {
@@ -266,10 +304,11 @@ function lobby() {
     h('div.invite', null, h('img.qr', { src: '/qr.svg?c=' + s.code, alt: 'QR code to join this room' }), h('div', null, h('p.muted', null, 'Room code'), h('div.bigcode', null, s.code), h('p', null, 'Scan, or type the code.'), navigator.share ? link('Share link', () => navigator.share({ title: 'Five Ports', url: `${location.origin}/?room=${s.code}` }).catch(() => {})) : link('Copy link', () => navigator.clipboard ? navigator.clipboard.writeText(`${location.origin}/?room=${s.code}`).then(() => toast('Link copied.'), () => toast(`${location.origin}/?room=${s.code}`)) : toast(`${location.origin}/?room=${s.code}`)))),
     h('div.rowhead', null, h('h2', null, `On board (${n} of ${s.max})`), h('span.muted', null, 'Join in seat order')),
     crew({ tag: p => p.id === s.hostId ? h('span.tag2.done', null, 'Host') : iHost() ? link('Remove', () => tx({ t: 'kick', id: p.id }), { 'aria-label': 'Remove ' + p.name }) : !p.online ? h('span.tag2.wait', null, 'Offline') : null }),
+    canTalk() ? h('button.talkrow' + (Voice.on ? '.live' : ''), { type: 'button', 'aria-pressed': String(Voice.on), onclick: flipMic }, svg(Voice.on ? MIC : NOMIC), h('span', null, h('b', null, Voice.on ? 'Your mic is on' : 'Turn on my mic'), Voice.on ? 'Tap to turn it off.' : 'Talk to the whole room while you play.')) : null,
     planCard(s.plan, n),
     iHost() ? [h('fieldset.modes', null, h('legend', null, 'Game mode'), Object.entries(ROLES).map(([k, r]) => h('button', { type: 'button', 'aria-pressed': String(s.opts.roles === k), onclick: () => tx({ t: 'set', k: 'roles', v: k }) }, h('b', null, r[0]), h('span', null, r[1])))),
       s.opts.roles === 'custom' ? h('div.sws', null, h('p.muted', null, 'The Navigator and the Pirate Captain are always in.'), ['lookout', 'smuggler', 'forger', 'stowaway'].map(k => flick(k, face(k), WHO[k].line))) : null,
-      h('div.sws', null, flick('glass', 'Spyglass', 'After rounds 2, 3 and 4, one player secretly checks if someone is Crew or Pirate. Best with 7 or more.')), pick('Time for each step', 'minutes', [1, 2, 3, 5].map(m => [m, m + ' min'])), pick('Sound plays on', 'sound', [['all', 'Every phone'], ['one', 'One device']])] : h('p.muted.hint', null, `${ROLES[s.opts.roles][0]} mode, ${s.opts.minutes} minutes for each step. ${ROLES[s.opts.roles][1]}`)),
+      h('div.sws', null, flick('glass', 'Spyglass', 'After rounds 2, 3 and 4, one player secretly checks if someone is Crew or Pirate. Best with 7 or more.')), pick('Time for each step', 'minutes', [1, 2, 3, 5].map(m => [m, m + ' min'])), pick('Voice chat', 'voice', [[true, 'On'], [false, 'Off']]), pick('Sound plays on', 'sound', [['all', 'Every phone'], ['one', 'One device']])] : h('p.muted.hint', null, `${ROLES[s.opts.roles][0]} mode, ${s.opts.minutes} minutes for each step. ${ROLES[s.opts.roles][1]}`)),
   h('footer.dock', null, iHost() ? btn(left > 0 ? `Need ${left} more player${left > 1 ? 's' : ''}` : 'Start the voyage', () => tx({ t: 'start' }), '', left > 0) : h('p.center', null, `Waiting for ${P(s.hostId).name} to start.`),
     h('div.tabs', null, link('How to play', () => { sheet = 'rules'; render(); }), link('Read the story', openStory), link('Leave room', () => tx({ t: 'leave' }))))];
 }
@@ -337,12 +376,12 @@ function render() {
   scenery();
   if (inHome && document.querySelector('.home')) { netNote(); return; } // keep what is being typed
   const key = state ? [state.phase, state.mission, state.attempt, state.log && state.log.length].join() : 'home';
-  if (key !== lastKey && sheet && !['rules'].includes(sheet)) sheet = null; if (key !== lastKey) guessId = null;
+  if (key !== lastKey && sheet && !['rules', 'sound'].includes(sheet)) sheet = null; if (key !== lastKey) guessId = null;
   const main = document.querySelector('main'), y = main && key === lastKey ? main.scrollTop : 0;
   $app.className = (big ? 'tv' : 'phone') + (state && state.players.length > 10 ? ' dense' : '') + (state ? ' in-' + state.phase : ' in-home') + (key !== lastKey ? ' fresh' : '');
-  const open = sheet === 'rules' && document.querySelector('.sheet'); // keep an open guide untouched, so nobody loses their place while reading
+  const open = ['rules', 'sound'].includes(sheet) && document.querySelector(`.sheet[data-kind=${sheet}]`); // keep an open guide untouched, so nobody loses their place while reading
   const next = [inHome ? home() : big ? tv() : state.phase === 'lobby' ? lobby() : gameScreen(), open ? null : sheets()].flat().filter(Boolean);
-  if (open) { [...$app.children].forEach(c => { if (c !== open) c.remove(); }); open.before(...next); } else $app.replaceChildren(...next);
+  if (open) { [...$app.children].forEach(c => { if (c !== open) c.remove(); }); open.before(...next); const v = open.querySelector('.vbox'); if (v) v.replaceWith(voiceBox()); } else $app.replaceChildren(...next);
   const m2 = document.querySelector('main'); if (m2) m2.scrollTop = y;
   lastKey = key; tickClock(); netNote(); keepAwake();
 }

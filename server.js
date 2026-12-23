@@ -50,10 +50,10 @@ const server = http.createServer(async (req, res) => {
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 2048 });
 const rooms = new Rooms({ budget: BUDGET });
 wss.on('connection', ws => {
-  const s = { raw: t => { if (ws.readyState === 1) ws.send(t); }, shut: () => ws.close() };
+  const s = { raw: t => { if (ws.readyState === 1) ws.send(t); }, sound: b => { if (ws.readyState === 1 && ws.bufferedAmount < 60000) ws.send(b); }, shut: () => ws.close() };
   ws.alive = true; rooms.open(s);
   ws.on('pong', () => { ws.alive = true; }); ws.on('error', () => {});
-  ws.on('message', buf => rooms.message(s, buf)); ws.on('close', () => rooms.close(s));
+  ws.on('message', (buf, binary) => binary ? rooms.voice(s, buf) : rooms.message(s, buf)); ws.on('close', () => rooms.close(s));
 });
 Game.speed = Number(process.env.CLOCK_SPEED) || 1;
 setInterval(() => rooms.tick(), 300).unref();

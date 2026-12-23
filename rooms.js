@@ -3,13 +3,14 @@
 const { randomInt } = require('node:crypto');
 const { Game, Oops } = require('./game');
 const LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ'; // no I or O, easier to read out
+const VOICE_BYTES = 484, VOICE_PACKETS = 400; // 60 ms each, so 20 seconds of talking is 334
 const MAX_ROOMS = 500, IDLE_MS = 3 * 60 * 60 * 1000, EMPTY_LOBBY_MS = 20 * 60 * 1000;
 
 class Rooms {
   constructor({ budget = 80, changed = () => {}, gone = () => {} } = {}) { Object.assign(this, { budget, changed, gone }); this.rooms = new Map(); this.socks = new Set(); }
   send(ws, m) { ws.raw(JSON.stringify(m)); }
 
-  open(ws) { ws.budget = this.budget; ws.heard = Date.now(); this.socks.add(ws); }
+  open(ws) { ws.budget = this.budget; ws.vbudget = VOICE_PACKETS; ws.heard = Date.now(); this.socks.add(ws); }
   close(ws) { this.socks.delete(ws); this.detach(ws); }
   message(ws, text) {
     ws.heard = Date.now(); if (--ws.budget < 0) return;
@@ -19,18 +20,30 @@ class Rooms {
       if (e instanceof Oops) this.send(ws, { t: 'oops', msg: e.message }); else { console.error(e); this.send(ws, { t: 'oops', msg: 'Something went wrong. Try again.' }); }
     }
   }
-  refill() { for (const ws of this.socks) ws.budget = this.budget; }
+  refill() { for (const ws of this.socks) { ws.budget = this.budget; ws.vbudget = VOICE_PACKETS; } }
+  // Voice: passed to the other players in the same room straight away, never kept.
+  canTalk(room) { return room.game.opts.voice && room.game.opts.sound === 'all'; }
+  voice(ws, data) {
+    ws.heard = Date.now(); const room = ws.room;
+    if (!room || !ws.pid || !ws.mic || data.length !== VOICE_BYTES || !this.canTalk(room) || --ws.vbudget < 0) return;
+    const out = new Uint8Array(data.length + 1); out[0] = ws.vn; out.set(data, 1);
+    for (const s of room.socks) if (s.pid && s.pid !== ws.pid) s.sound(out);
+  }
 
   push(room) {
     room.game.touched = Date.now();
     const on = new Set([...room.socks].map(s => s.pid).filter(Boolean)), screens = [...room.socks].some(s => !s.pid);
-    for (const s of room.socks) this.send(s, { t: 'state', s: { ...room.game.view(s.pid, id => on.has(id)), screens } });
+    if (!this.canTalk(room)) for (const s of room.socks) s.mic = false;
+    const voice = [...room.socks].filter(s => s.pid && s.mic).map(s => ({ id: s.pid, n: s.vn }));
+    for (const s of room.socks) this.send(s, { t: 'state', s: { ...room.game.view(s.pid, id => on.has(id)), screens, voice } });
     this.changed(room.game);
   }
-  detach(ws) { const r = ws.room; if (!r) return; r.socks.delete(ws); ws.room = null; ws.pid = null; this.push(r); }
+  detach(ws) { const r = ws.room; if (!r) return; r.socks.delete(ws); ws.room = null; ws.pid = null; ws.mic = false; this.push(r); }
   attach(ws, room, player) {
     if (ws.room) this.detach(ws);
-    ws.room = room; ws.pid = player ? player.id : null; room.socks.add(ws);
+    ws.room = room; ws.pid = player ? player.id : null; ws.mic = false;
+    const taken = new Set([...room.socks].map(s => s.vn)); ws.vn = 1; while (taken.has(ws.vn) && ws.vn < 255) ws.vn++; // the number that marks this player's voice
+    room.socks.add(ws);
     if (player) this.send(ws, { t: 'seat', code: room.game.code, token: player.token });
     this.push(room);
   }
@@ -57,11 +70,12 @@ class Rooms {
     switch (m.t) {
       case 'start': g.start(id); break; case 'ready': g.ready(id); break; case 'propose': g.propose(id); break; case 'next': g.next(id); break;
       case 'lobby': g.lobby(id); break; case 'handover': g.handOver(id); break; case 'toggle': g.toggle(id, m.id); break; case 'strike': g.strike(id, m.id); break;
+      case 'voice': if (m.on && !this.canTalk(room)) throw new Oops('The host turned voice chat off.'); ws.mic = !!m.on; break;
       case 'look': g.look(id, m.id); break; case 'set': g.set(id, m.k, m.v); break; case 'vote': g.vote(id, m.yes); break; case 'play': g.play(id, m.success); break;
       case 'leave': case 'kick': {
         const who = m.t === 'leave' ? id : m.id; if (m.t === 'kick' && id !== g.hostId) throw new Oops('Only the host can remove players.');
         g.removePlayer(who);
-        for (const s of [...room.socks]) if (s.pid === who) { room.socks.delete(s); s.room = null; s.pid = null; this.send(s, { t: 'gone' }); }
+        for (const s of [...room.socks]) if (s.pid === who) { room.socks.delete(s); s.room = null; s.pid = null; s.mic = false; this.send(s, { t: 'gone' }); }
         if (!g.players.length) { for (const s of room.socks) { s.room = null; this.send(s, { t: 'gone' }); } this.drop(g.code); return; }
         break;
       }

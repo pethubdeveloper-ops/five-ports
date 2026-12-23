@@ -26,7 +26,7 @@ const MODES = {
 };
 const EXTRAS = ['lookout', 'forger', 'smuggler', 'stowaway']; // what the host can switch on in 'custom'
 const BAD = ['saboteur', 'forger', 'smuggler', 'stowaway']; // when a small game has too few pirates, the last ones stay home
-const CHOICES = { roles: [...Object.keys(MODES), 'custom'], minutes: [1, 2, 3, 5], sound: ['all', 'one'], glass: [true, false], ...Object.fromEntries(EXTRAS.map(k => [k, [true, false]])) };
+const CHOICES = { roles: [...Object.keys(MODES), 'custom'], minutes: [1, 2, 3, 5], sound: ['all', 'one'], voice: [true, false], glass: [true, false], ...Object.fromEntries(EXTRAS.map(k => [k, [true, false]])) };
 const SHORT = { voteResult: 15, missionResult: 40 }; // seconds a result stays up before the game moves on by itself
 
 function shuffle(a) {
@@ -40,12 +40,12 @@ const need = (ok, msg) => { if (!ok) throw new Oops(msg); };
 class Game {
   constructor(code) {
     this.code = code; this.players = []; this.hostId = null; this.phase = 'lobby'; this.log = []; this.touched = Date.now();
-    this.opts = { roles: 'navigator', minutes: 5, sound: 'all', glass: false, lookout: true, forger: true, smuggler: false, stowaway: false }; this.deadline = 0; this.notice = null; this.noticeId = 0;
+    this.opts = { roles: 'navigator', minutes: 5, sound: 'all', voice: true, glass: false, lookout: true, forger: true, smuggler: false, stowaway: false }; this.deadline = 0; this.notice = null; this.noticeId = 0;
   }
   set(by, k, v) {
     need(by === this.hostId, 'Only the host can change this.');
     need(Object.hasOwn(CHOICES, k) && CHOICES[k].includes(v), 'That option does not exist.');
-    need(this.phase === 'lobby' || k === 'sound', 'Change this in the lobby.');
+    need(this.phase === 'lobby' || k === 'sound' || k === 'voice', 'Change this in the lobby.');
     this.opts[k] = v;
   }
   go(phase) { // every step has a clock, so one idle phone cannot stop the game
@@ -53,7 +53,7 @@ class Game {
     this.deadline = s ? Date.now() + s * 1000 * Game.speed : 0;
   }
   say(text) { this.notice = text; this.noticeId++; }
-  static from(data) { return Object.assign(new Game(data.code), data); } // a saved game comes back exactly as it was
+  static from(data) { const g = new Game(data.code), opts = { ...g.opts, ...data.opts }; return Object.assign(g, data, { opts }); } // a saved game comes back exactly as it was
   find(id) { return this.players.find(p => p.id === id); }
   byToken(t) { return typeof t === 'string' && this.players.find(p => p.token === t); }
 

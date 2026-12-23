@@ -6,7 +6,7 @@ for (const [n, [bad, sizes, needs]] of Object.entries(PLAN)) sizes.forEach((k, i
 let URL_;
 class C {
   constructor() { this.oops = []; this.raw = []; }
-  open() { return new Promise((ok, no) => { this.ws = new WebSocket(URL_); this.ws.on('open', ok); this.ws.on('error', no); this.ws.on('message', b => { const m = JSON.parse(b); if (m.t === 'state') { this.s = m.s; this.raw.push(m.s); } if (m.t === 'seat') this.seat = m; if (m.t === 'oops') this.oops.push(m.msg); if (m.t === 'gone') this.gone = true; }); }); }
+  open() { return new Promise((ok, no) => { this.ws = new WebSocket(URL_); this.ws.on('open', ok); this.ws.on('error', no); this.ws.on('message', (b, bin) => { if (bin) return; const m = JSON.parse(b); if (m.t === 'state') { this.s = m.s; this.raw.push(m.s); } if (m.t === 'seat') this.seat = m; if (m.t === 'oops') this.oops.push(m.msg); if (m.t === 'gone') this.gone = true; }); }); }
   tx(m) { this.ws.send(JSON.stringify(m)); }
 }
 async function until(f, why, ms = 6000) { const t = Date.now(); while (Date.now() - t < ms) { if (f()) return; await sleep(4); } throw new Error('timed out: ' + why); }
@@ -79,5 +79,17 @@ function secrets(cs, tv, real) { // look at every message every screen ever got
       assert.equal(cs[0].s.winner, 'loyal'); assert.equal(cs[0].s.results.length, 3); assert(cs[0].raw.some(s => /filled at random/.test(s.notice || ''))); idle++; [...cs, tv].forEach(c => c.ws.close());
     }
   });
-  console.log(`PASS: ${games} full games (${wins.loyal} crew wins, ${wins.spies} pirate wins, ${stolen} of ${strikes} last strikes hit, ${looks} Spyglass looks), ${idle} idle games finished by the clock, no secrets leaked.`);
+  // voice: only players in the same room hear it, only while the mic is on, and floods are dropped
+  await serve(5097, {}, async () => {
+    const WS = require('ws'), room = async n => { const r = []; for (let i = 0; i < n; i++) { const c = new C(); await c.open(); c.tx(i ? { t: 'join', code: r[0].s.code, name: 'P' + i } : { t: 'create', name: 'P0' }); await until(() => c.s, 'in'); r.push(c); } return r; };
+    const A = await room(3), B = await room(2), tv = new C(); await tv.open(); tv.tx({ t: 'watch', code: A[0].s.code }); await until(() => tv.s, 'tv');
+    const all = [...A, ...B, tv]; all.forEach(c => { c.v = []; c.ws.on('message', (b, bin) => { if (bin) c.v.push(b); }); }); const say = (c, n = 484) => c.ws.send(Buffer.alloc(n, 7)), count = () => all.map(c => c.v.length).join();
+    say(A[0]); await sleep(300); assert.equal(count(), '0,0,0,0,0,0', 'mic is off until turned on');
+    A[0].tx({ t: 'voice', on: true }); await until(() => A[1].s.voice.length === 1, 'mic on'); assert.equal(A[1].s.voice[0].id, A[0].s.me.id); assert.equal(B[0].s.voice.length, 0);
+    say(A[0]); say(A[0], 100); await sleep(300); assert.equal(count(), '0,1,1,0,0,0', 'only the same room hears'); assert.equal(A[1].v[0][0], A[1].s.voice[0].n); assert.equal(A[1].v[0].length, 485);
+    for (let i = 0; i < 900; i++) say(A[0]); await sleep(900); assert(A[1].v.length < 820, 'floods are dropped');
+    A[0].tx({ t: 'set', k: 'voice', v: false }); await until(() => !A[1].s.voice.length, 'host turns it off'); const n = A[1].v.length; say(A[0]); A[0].tx({ t: 'voice', on: true }); await sleep(300); assert.equal(A[1].v.length, n); assert(!A[1].s.voice.length);
+    A[0].tx({ t: 'set', k: 'voice', v: true }); A[1].tx({ t: 'voice', on: true }); await until(() => A[0].s.voice.length === 1, 'other mic'); A[0].tx({ t: 'kick', id: A[1].s.me.id }); await sleep(300); const k = A[2].v.length; say(A[1]); await sleep(300); assert.equal(A[2].v.length, k, 'removed players cannot talk'); all.forEach(c => c.ws.close());
+  });
+  console.log(`PASS: ${games} full games (${wins.loyal} crew wins, ${wins.spies} pirate wins, ${stolen} of ${strikes} last strikes hit, ${looks} Spyglass looks), ${idle} idle games finished by the clock, no secrets leaked, voices stay in their room.`);
 })().catch(e => { console.error('FAIL', e); process.exit(1); });
