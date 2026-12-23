@@ -67,7 +67,7 @@ The link is new each time and works only while the laptop is on and the window i
 3. Your browser opens. Sign in to Cloudflare or create a free account, confirm your email, and press Allow.
 4. If it asks for a workers.dev name, type a short one. Your link is `https://five-ports.YOURNAME.workers.dev` and it never changes.
 
-To update the game later, double-click `update-and-publish-windows.bat`. It downloads the newest version from GitHub and publishes it to the same link. Games in progress are kept, but publish between games to be safe.
+This repository is connected to Cloudflare, so every commit to `main` is published to the live link by itself. To publish by hand instead, double-click `update-and-publish-windows.bat`. It downloads the newest version from GitHub and publishes it to the same link. Games in progress are kept, but publish between games to be safe.
 
 It runs on the Cloudflare Workers free plan (`worker.js`, `wrangler.jsonc`). If the free daily limit is ever reached, the game stops until 00:00 UTC. The free plan does not charge for extra use.
 
