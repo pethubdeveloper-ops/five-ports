@@ -39,7 +39,7 @@ const need = (ok, msg) => { if (!ok) throw new Oops(msg); };
 
 class Game {
   constructor(code) {
-    this.code = code; this.players = []; this.hostId = null; this.phase = 'lobby'; this.log = []; this.touched = Date.now();
+    this.code = code; this.players = []; this.hostId = null; this.phase = 'lobby'; this.log = []; this.kicks = {}; this.touched = Date.now();
     this.opts = { roles: 'navigator', minutes: 5, sound: 'all', voice: true, glass: false, lookout: true, forger: true, smuggler: false, stowaway: false }; this.deadline = 0; this.notice = null; this.noticeId = 0;
   }
   set(by, k, v) {
@@ -74,13 +74,15 @@ class Game {
     if (this.hostId === id) this.hostId = this.players[0] ? this.players[0].id : null;
   }
   get n() { return this.players.length; }
+  get live() { return this.players.filter(p => !p.out); } // everybody who has not been voted out
   cast(n) { // which special roles sail with n players, and which stay home
     let want = this.opts.roles === 'custom' ? [...MODES.navigator, ...EXTRAS.filter(k => this.opts[k])] : MODES[this.opts.roles];
     const skip = []; if (want.includes('smuggler') && !want.includes('lookout')) skip.push('smuggler'); // nobody to fool
     const bad = BAD.filter(k => want.includes(k) && !skip.includes(k)), room = PLAN[Math.min(MAX, Math.max(MIN, n))][0]; skip.push(...bad.slice(room));
     return { on: want.filter(k => !skip.includes(k)), off: skip };
   }
-  teamSize() { return PLAN[this.n][1][this.mission]; }
+  sizes() { return PLAN[this.n][1].map(k => Math.min(k, this.live.length)); }
+  teamSize() { return this.sizes()[this.mission]; }
   has(power) { return this.players.some(p => p.power === power); }
   failsNeeded(m) { return PLAN[this.n][2][m]; }
   leader() { return this.players[this.leaderIdx]; }
@@ -96,7 +98,8 @@ class Game {
       return [...[1, 2, 3, 4, 5, 6, 7].flatMap(() => shuffle(base)), ...shuffle(once), ...shuffle(own)];
     };
     const good = deck('good'), bad = deck('bad');
-    order.forEach((p, i) => { p.spy = i < PLAN[this.n][0]; p.face = p.spy ? bad.pop() : good.pop(); p.power = must.includes(p.face) ? p.face : null; p.ready = false; });
+    order.forEach((p, i) => { p.spy = i < PLAN[this.n][0]; p.face = p.spy ? bad.pop() : good.pop(); p.power = must.includes(p.face) ? p.face : null; p.ready = false; delete p.out; });
+    this.kicks = {};
     this.special = must; this.looks = []; this.looked = false;
     Object.assign(this, { mission: 0, attempt: 1, leaderIdx: randomInt(this.n), results: [], log: [], team: [], votes: {}, cards: {}, last: null, winner: null, why: '', struck: null });
     this.holder = this.opts.glass ? this.players[(this.leaderIdx + this.n - 1) % this.n].id : null; // the last player to lead gets the Spyglass first
@@ -105,14 +108,14 @@ class Game {
   ready(by) {
     need(this.phase === 'roles', 'That step is over.');
     this.find(by).ready = true;
-    if (this.players.every(p => p.ready)) this.newPick();
+    if (this.live.every(p => p.ready)) this.newPick();
   }
-  newPick() { Object.assign(this, { team: [], votes: {}, cards: {} }); this.go('pick'); }
+  newPick() { if (this.leader().out) this.pass(); Object.assign(this, { team: [], votes: {}, cards: {} }); this.go('pick'); }
 
   toggle(by, id) {
     need(this.phase === 'pick', 'The team is already set.');
     need(this.leader().id === by, 'Only the leader picks the team.');
-    need(this.find(id), 'That player is not here.');
+    need(this.find(id) && !this.find(id).out, 'That player is not here.');
     if (this.team.includes(id)) this.team = this.team.filter(x => x !== id);
     else { need(this.team.length < this.teamSize(), `Only ${this.teamSize()} players go on this mission.`); this.team.push(id); }
   }
@@ -124,16 +127,17 @@ class Game {
   }
   vote(by, yes) {
     need(this.phase === 'vote', 'Voting is closed.');
+    need(!this.find(by).out, 'You were voted out of this game.');
     need(typeof yes === 'boolean', 'Choose Approve or Reject.');
     need(!(by in this.votes), 'You already voted.');
     this.votes[by] = yes;
-    if (Object.keys(this.votes).length === this.n) this.countVotes();
+    if (Object.keys(this.votes).length === this.live.length) this.countVotes();
   }
   countVotes() {
     const yesCount = Object.values(this.votes).filter(Boolean).length;
-    const passed = yesCount * 2 > this.n; // a tie is a rejection
+    const passed = yesCount * 2 > this.live.length; // a tie is a rejection
     this.log.push({ mission: this.mission, attempt: this.attempt, leader: this.leader().id, team: this.team.slice(), votes: { ...this.votes }, passed });
-    this.last = { passed, yes: yesCount, no: this.n - yesCount };
+    this.last = { passed, yes: yesCount, no: this.live.length - yesCount };
     this.go('voteResult');
   }
   play(by, success) {
@@ -169,11 +173,17 @@ class Game {
       }
       if (bad === 3) return this.finish('spies', 'Three ships were sunk.');
       this.mission++; this.attempt = 1; this.pass();
-      if (this.holder && this.results.length >= 2) { this.looked = false; Object.assign(this, { team: [], votes: {}, cards: {} }); return this.go('spyglass'); }
+      if (this.holder && this.results.length >= 2) return this.openGlass();
       this.newPick();
     } else need(false, 'Not yet.');
   }
-  canLook(id) { return id !== this.holder && !this.looks.some(l => l.by === id); } // the Spyglass never goes back
+  openGlass() { // if its holder is gone, the next player who never held it takes over
+    Object.assign(this, { looked: false, team: [], votes: {}, cards: {} });
+    if (this.find(this.holder).out) { const i = this.players.findIndex(p => p.id === this.holder), next = [...this.players.slice(i + 1), ...this.players.slice(0, i)].find(p => this.canLook(p.id)); if (!next) return this.newPick(); this.holder = next.id; }
+    if (!this.players.some(p => this.canLook(p.id))) return this.newPick();
+    this.go('spyglass');
+  }
+  canLook(id) { return !this.find(id).out && id !== this.holder && !this.looks.some(l => l.by === id); } // the Spyglass never goes back
   look(by, id) {
     need(this.phase === 'spyglass', 'Not yet.');
     need(by === this.holder, 'Only the player with the Spyglass can look.');
@@ -186,23 +196,54 @@ class Game {
     need(by === this.holder, 'Only the player with the Spyglass can continue.');
     this.holder = this.looks[this.looks.length - 1].id; this.looked = false; this.newPick();
   }
+  striker() { const bad = this.live.filter(p => p.spy); return bad.find(p => p.power === 'saboteur') || bad[0]; } // another pirate strikes if the Captain was voted out
   strike(by, id) { // the Saboteur's last chance
     need(this.phase === 'guess', 'Not yet.');
-    need(this.find(by).power === 'saboteur', 'Only the Pirate Captain can strike.');
+    need(by === this.striker().id, 'Only the Pirate Captain can strike.');
     const t = this.find(id); need(t && !t.spy, 'Choose someone who is not a pirate.');
     this.struck = t.id;
     if (t.power === 'navigator') this.finish('spies', `The Pirate Captain found the Navigator: ${t.name}.`);
     else this.finish('loyal', `The Pirate Captain struck ${t.name}, but the Navigator was ${this.players.find(p => p.power === 'navigator').name}.`);
   }
+  // Vote out: only for players who are offline, so nobody can use it to win. More than half of the players who are here must agree.
+  voteOut(by, id, online) {
+    const t = this.find(id); need(!['lobby', 'end'].includes(this.phase), 'There is no game running.');
+    need(!this.find(by).out, 'You were voted out of this game.'); need(t && !t.out && id !== by, 'That player is not in the game.'); need(!online(id), `${t.name} is back online.`);
+    const v = this.kicks[id] || (this.kicks[id] = []); if (v.includes(by)) { this.kicks[id] = v.filter(x => x !== by); return; }
+    v.push(by); if (v.length === 1 && this.kickNeed(online) > 1) this.say(`${this.find(by).name} wants to remove ${t.name}, who is offline.`);
+  }
+  kickNeed(online) { return Math.floor(this.live.filter(p => online(p.id)).length / 2) + 1; }
+  checkKicks(online) { // runs whenever somebody votes, leaves or comes back
+    if (['lobby', 'end'].includes(this.phase)) { this.kicks = {}; return; }
+    for (const id of Object.keys(this.kicks || {})) {
+      if (online(id) || !this.find(id) || this.find(id).out) { delete this.kicks[id]; continue; }
+      if (this.kicks[id].filter(b => online(b) && !this.find(b).out).length >= this.kickNeed(online)) { delete this.kicks[id]; this.putOut(id, online); if (this.phase === 'end') return; }
+    }
+  }
+  putOut(id, online = () => true) {
+    const p = this.find(id), g = this.phase, led = this.leader().id === id; p.out = true;
+    if (this.hostId === id) this.hostId = (this.live.find(x => online(x.id)) || this.live[0] || this.players[0]).id;
+    this.say(`${p.name} was voted out. The game goes on.`);
+    if (!this.live.some(x => x.spy)) return this.finish('loyal', 'No pirates are left on board.');
+    if (!this.live.some(x => !x.spy)) return this.finish('spies', 'Only pirates are left on board.');
+    const again = () => this.newPick(); // skips a leader who is gone
+    if (g === 'roles') { if (this.live.every(x => x.ready)) this.newPick(); }
+    else if (g === 'pick') { if (led) again(); else this.team = this.team.filter(x => x !== id).slice(0, this.teamSize()); }
+    else if (g === 'vote') { if (this.team.includes(id)) return again(); delete this.votes[id]; if (Object.keys(this.votes).length === this.live.length) this.countVotes(); }
+    else if (g === 'voteResult') { if (this.last.passed && this.team.includes(id)) again(); }
+    else if (g === 'mission') { if (this.team.includes(id) && !(id in this.cards)) { this.cards[id] = true; if (Object.keys(this.cards).length === this.team.length) this.countCards(); } } // a missing card counts as Help
+    else if (g === 'spyglass') { if (this.holder === id) { if (this.looked) this.handOver(id); else this.openGlass(); } else if (!this.looked && !this.players.some(x => this.canLook(x.id))) this.newPick(); }
+    else if (g === 'guess') this.go('guess');
+  }
   expire() { // time is up: do the fairest thing and keep sailing
     switch (this.phase) {
       case 'roles': this.players.forEach(p => { p.ready = true; }); this.newPick(); break;
       case 'pick': {
-        const rest = shuffle(this.players.map(p => p.id).filter(id => !this.team.includes(id)));
+        const rest = shuffle(this.live.map(p => p.id).filter(id => !this.team.includes(id)));
         while (this.team.length < this.teamSize()) this.team.push(rest.pop());
         this.propose(this.leader().id); this.say('Time ran out, so the team was filled at random.'); break;
       }
-      case 'vote': this.missed = this.players.filter(p => !(p.id in this.votes)).map(p => p.id); this.missed.forEach(id => { this.votes[id] = true; });
+      case 'vote': this.missed = this.live.filter(p => !(p.id in this.votes)).map(p => p.id); this.missed.forEach(id => { this.votes[id] = true; });
         this.countVotes(); this.say('Time ran out. Missing votes counted as Approve.'); break;
       case 'mission': this.team.forEach(id => { if (!(id in this.cards)) this.cards[id] = true; }); this.countCards(); this.say('Time ran out. Missing cards counted as Help.'); break;
       case 'voteResult': case 'missionResult': this.advance(); break;
@@ -211,12 +252,12 @@ class Game {
       default: this.deadline = 0;
     }
   }
-  pass() { this.leaderIdx = (this.leaderIdx + 1) % this.n; }
+  pass() { do this.leaderIdx = (this.leaderIdx + 1) % this.n; while (this.leader().out); }
   finish(winner, why) { Object.assign(this, { winner, why }); this.go('end'); }
   lobby(by) {
     need(by === this.hostId, 'Only the host can do that.');
     this.go('lobby'); this.log = []; this.results = []; this.notice = null;
-    this.players.forEach(p => { delete p.spy; delete p.face; delete p.power; delete p.ready; });
+    this.players.forEach(p => { delete p.spy; delete p.face; delete p.power; delete p.ready; delete p.out; }); this.kicks = {};
   }
 
   // What one screen is allowed to know. id = null means the shared big screen, which gets no secrets.
@@ -225,7 +266,7 @@ class Game {
     const v = {
       code: this.code, phase: g, hostId: this.hostId, min: MIN, max: MAX,
       players: this.players.map(p => {
-        const o = { id: p.id, name: p.name, online: online(p.id) };
+        const o = { id: p.id, name: p.name, online: online(p.id) }; if (p.out) o.out = true;
         if (end) { o.spy = p.spy; o.face = p.face; if (p.power) o.power = p.power; if (this.struck === p.id) o.struck = true; }
         else if (g === 'guess' && p.spy) { o.spy = true; if (p.power === 'saboteur') o.power = 'saboteur'; } // the spies step forward
         return o;
@@ -235,9 +276,12 @@ class Game {
     };
     if (g === 'lobby') { v.plan = { ...planFor(this.n), ...this.cast(this.n) }; return v; }
     Object.assign(v, {
-      sizes: PLAN[this.n][1], needs: PLAN[this.n][2], spyCount: PLAN[this.n][0], mission: this.mission, attempt: this.attempt,
+      sizes: this.sizes(), needs: PLAN[this.n][2], spyCount: PLAN[this.n][0], mission: this.mission, attempt: this.attempt,
       leaderId: this.leader().id, special: this.special, holder: this.holder, looks: this.looks, team: this.team, results: this.results, log: this.log
     });
+    v.away = end ? [] : this.live.filter(p => !online(p.id)).map(p => { const k = (this.kicks || {})[p.id] || []; return { id: p.id, votes: k.length, need: this.kickNeed(online), mine: !!me && k.includes(me.id) }; });
+    if (g === 'guess') v.strikerId = this.striker().id;
+    if (me && me.out) v.me.out = true;
     if (me) {
       v.me.spy = me.spy; v.me.face = me.face;
       v.me.power = me.power;
@@ -246,7 +290,7 @@ class Game {
       if (me.spy && me.power !== 'stowaway') v.me.partners = this.players.filter(p => p.spy && p.id !== me.id && p.power !== 'stowaway').map(p => p.id);
       const mine = this.looks.filter(l => l.by === me.id); if (mine.length) v.me.looks = mine.map(l => ({ id: l.id, spy: this.find(l.id).spy })); // only the one who looked ever learns this
     }
-    if (g === 'roles') { v.done = this.players.filter(p => p.ready).map(p => p.id); }
+    if (g === 'roles') { v.done = this.live.filter(p => p.ready).map(p => p.id); }
     if (g === 'vote') { v.done = Object.keys(this.votes); if (me && me.id in this.votes) v.me.voted = this.votes[me.id]; }
     if (g === 'voteResult') { v.votes = this.votes; v.missed = this.missed; v.last = this.last; }
     if (g === 'spyglass') { v.looked = this.looked; v.canLook = this.players.filter(p => this.canLook(p.id)).map(p => p.id); }

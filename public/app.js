@@ -49,7 +49,7 @@ function connect() {
   ws.onclose = () => { online = false; render(); setTimeout(connect, Math.min(8000, 500 * 2 ** tries++)); };
 }
 function take(s) {
-  s.voice = s.voice || []; // right after an update, an older server can still be answering
+  s.voice = s.voice || []; if (s.phase === 'guess' && !s.strikerId) s.strikerId = (s.players.find(p => p.power === 'saboteur') || {}).id; // right after an update, an older server can still be answering
   const first = !state, was = state && state.phase, old = state; state = s;
   endsAt = s.left == null ? 0 : performance.now() + s.left;
   if (s.notice && s.noticeId !== lastNotice && !first) toast(s.notice);
@@ -196,12 +196,13 @@ function crew(o = {}) {
   return h('ul.crew' + (o.big ? '.big' : ''), { style: `--rows:${Math.ceil(state.players.length / 2)};--rows3:${Math.ceil(state.players.length / 3)};--rows4:${Math.ceil(state.players.length / 4)}` }, state.players.map((p, i) => {
     const sel = 'sel' in o ? o.sel === p.id : state.team && state.team.includes(p.id) && !['end', 'guess', 'roles'].includes(state.phase);
     const seen = state.me && state.me.sees && o.eyes !== false && peek && state.me.sees.includes(p.id);
-    const cls = (state.voice.some(v => v.id === p.id) ? '.hasmic' : '') + (sel ? '.sel' : '') + (p.online ? '' : '.off') + (seen ? '.seen' : '') + (state.phase === 'guess' && p.spy ? '.pir' : ''), can = o.pick && (!o.can || o.can(p));
-    const body = [p.id === state.leaderId && !['end', 'guess', 'roles', 'lobby'].includes(state.phase) ? art('wheel.webp', 'Leader') : null, h('span.nm', null, p.name + (isMe(p.id) ? ' (you)' : '')), o.tag ? o.tag(p, i) : !p.online ? tag('.wait', 'Offline', 'off') : null];
+    const cls = (state.voice.some(v => v.id === p.id) ? '.hasmic' : '') + (sel ? '.sel' : '') + (p.online && !p.out ? '' : '.off') + (p.out ? '.gone' : '') + (seen ? '.seen' : '') + (state.phase === 'guess' && p.spy ? '.pir' : ''), can = o.pick && !p.out && (!o.can || o.can(p));
+    const body = [p.id === state.leaderId && !['end', 'guess', 'roles', 'lobby'].includes(state.phase) ? art('wheel.webp', 'Leader') : null, h('span.nm', null, p.name + (isMe(p.id) ? ' (you)' : '')), p.out ? tag('.wait', 'Out', 'out') : o.tag ? o.tag(p, i) : !p.online ? tag('.wait', 'Offline', 'off') : null];
     return h('li', null, can ? h('button.pl' + cls, { type: 'button', 'data-p': p.id, 'aria-pressed': String(!!sel), onclick: () => o.pick(p.id) }, body) : h('div.pl' + cls, { 'data-p': p.id }, body));
   }));
 }
 const doneTag = (yes, only) => p => only && !only.includes(p.id) ? null : state.done.includes(p.id) ? tag('.done', yes, '✓') : tag('.wait', p.online ? 'Waiting' : 'Offline', p.online ? '…' : 'off');
+const live = () => state.players.filter(p => !p.out).length;
 const step = () => Math.min(.11, 1.3 / state.players.length);
 const voteTag = (p, i) => tag('.stamp.' + (state.votes[p.id] ? 'yes' : 'no'), state.votes[p.id] ? 'Approve' : 'Reject', state.votes[p.id] ? '✓' : '✗', { style: `animation-delay:${.15 + i * step()}s` });
 
@@ -235,10 +236,12 @@ function sheets() {
     sound: () => [h('h2', null, 'Sound and voice'), slider('music', 'Background music'), slider('fx', 'Sound effects'), slider('voice', 'Other players\' voices'), slider('mic', 'My mic', 'How loud the others hear you.'),
       h('button.sw', { type: 'button', role: 'switch', 'aria-checked': String(!Sound.muted), onclick: e => { const m = Sound.toggle(); e.currentTarget.setAttribute('aria-checked', String(!m)); if (!m && !Sound.allowed) toast('The host set sound to play on one device only.'); render(); } }, h('span', null, h('b', null, 'Game sound'), 'Music and effects. Voices stay on.'), h('i')),
       h('h2', null, 'Voice chat'), voiceBox(), h('p.muted', null, 'Earphones stop echo. In the same room, keep your mics off. Voices are not recorded.')],
+    away: () => [h('h2', null, 'Go on without them?'), h('p', null, 'If more than half of the players here agree, the offline player is out of this game. If they come back first, the vote is cancelled.'),
+      state.away && state.away.length ? h('ul.mics', null, state.away.map(a => h('li.awayrow', null, h('span', null, h('b', null, P(a.id).name), `${a.votes} of ${a.need} votes`), btn(a.mine ? 'Take back my vote' : 'Vote out', () => tx({ t: 'voteout', id: a.id }), a.mine ? '.line' : '')))) : h('p.muted', null, 'Nobody is offline now.'), state.phase === 'mission' ? h('p.muted', null, 'If they are on the ship, their missing card counts as Help.') : null],
     menu: () => [h('h2', null, 'Menu'), btn('Sound and voice', openSound, '.line'), iHost() ? pick('Voice chat', 'voice', [[true, 'On'], [false, 'Off']]) : null, iHost() ? pick('Sound plays on', 'sound', [['all', 'Every phone'], ['one', 'One device']]) : null, btn('How to play', () => { sheet = 'rules'; render(); }, '.line'), btn('Read the story', openStory, '.line'), iHost() && state.phase !== 'lobby' && state.phase !== 'end' ? btn('Stop this game', () => { sheet = 'stop'; render(); }, '.line') : null],
     stop: () => [h('h2', null, 'Stop this game?'), h('p', null, 'Everyone goes back to the lobby and the roles are thrown away.'), btn('Yes, stop the game', () => { sheet = null; tx({ t: 'lobby' }); }, '.line')],
     rules: () => [h('div.seg.tabsw', null, h('div', { role: 'tablist' }, [['play', 'How to play'], ['roles', 'Special roles']].map(([k, t]) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(rulesTab === k), 'aria-pressed': String(rulesTab === k), onclick: () => { rulesTab = k; Sound.fx('flip', .5); redrawSheet(); } }, t)))),
-      rulesTab === 'roles' ? h('ul.folk', null, Object.entries(WHO).map(([k, w]) => h('li' + (w.bad ? '.bad' : ''), null, art(k + '.jpg', ''), h('div', null, h('h3', null, face(k), h('span.side', null, w.bad ? 'Pirate' : 'Crew')), h('p', null, h('b', null, 'Knows: '), w.knows), h('p', null, h('b', null, 'Your job: '), w.job), h('p', null, h('b', null, 'Careful: '), w.care), h('p.muted', null, w.when))))) : h('ol.rules', null, [['Roles', 'Everyone gets a secret card. Pirates know each other. The crew only knows how many there are.'], ['Team', 'The leader picks who sails. Talk it over: who do you trust?'], ['Vote', 'Everyone votes at the same time. A tie is a rejection. If five teams in a row are rejected, the pirates win.'], ['Mission', 'The team plays Help or Sabotage in secret. The crew must play Help. The map shows how many Sabotages the pirates need to sink each ship.'], ['Spyglass', 'If the host turned it on: after rounds 2, 3 and 4, its holder secretly sees if one player is Crew or Pirate. That player holds it next.'], ['Win', 'Three safe ships and the crew wins. Three sunk ships and the pirates win.'], ['Last strike', 'If the Navigator is on board and the crew wins, the Pirate Captain gets one guess at who it is. A right guess steals the win.']].map(([a, b]) => h('li', null, h('b', null, a + '. '), b)))]
+      rulesTab === 'roles' ? h('ul.folk', null, Object.entries(WHO).map(([k, w]) => h('li' + (w.bad ? '.bad' : ''), null, art(k + '.jpg', ''), h('div', null, h('h3', null, face(k), h('span.side', null, w.bad ? 'Pirate' : 'Crew')), h('p', null, h('b', null, 'Knows: '), w.knows), h('p', null, h('b', null, 'Your job: '), w.job), h('p', null, h('b', null, 'Careful: '), w.care), h('p.muted', null, w.when))))) : h('ol.rules', null, [['Roles', 'Everyone gets a secret card. Pirates know each other. The crew only knows how many there are.'], ['Team', 'The leader picks who sails. Talk it over: who do you trust?'], ['Vote', 'Everyone votes at the same time. A tie is a rejection. If five teams in a row are rejected, the pirates win.'], ['Mission', 'The team plays Help or Sabotage in secret. The crew must play Help. The map shows how many Sabotages the pirates need to sink each ship.'], ['Spyglass', 'If the host turned it on: after rounds 2, 3 and 4, its holder secretly sees if one player is Crew or Pirate. That player holds it next.'], ['Offline', 'If a player loses connection, the others can vote them out so the game goes on. They are back in the next game.'], ['Win', 'Three safe ships and the crew wins. Three sunk ships and the pirates win.'], ['Last strike', 'If the Navigator is on board and the crew wins, the Pirate Captain gets one guess at who it is. A right guess steals the win.']].map(([a, b]) => h('li', null, h('b', null, a + '. '), b)))]
   }[sheet]();
   return h('div.sheet', { 'data-kind': sheet, onclick: e => { if (e.target === e.currentTarget) close(); } }, h('div.panel', { role: 'dialog', 'aria-modal': 'true' }, h('div.pbody', null, body), btn(sheet === 'stop' ? 'Keep playing' : 'Close', close)));
 }
@@ -317,12 +320,13 @@ function action() { // [what fills the screen, the main button]
   const s = state, size = s.sizes[s.mission], me = s.me, waiting = () => h('p.center.muted', null, `Waiting for ${P(s.leaderId).name}${s.leaderId === s.hostId ? '' : ' or ' + P(s.hostId).name}.`);
   const left = (who, n) => h('p.center.muted', null, n === 1 ? `Waiting for 1 more ${who}.` : `Waiting for ${n} more ${who}s.`);
   switch (s.phase) {
-    case 'roles': { const ok = s.done.includes(me.id); return [[h('h2.center', null, 'Your secret role'), h('p.center.muted', null, 'Shield your phone, then press and hold.'), roleCard()], ok ? left('player', s.players.length - s.done.length) : btn("I've seen my role", () => tx({ t: 'ready' }))]; }
+    case 'roles': if (me.out) return [[h('h2', null, 'Players are checking their roles'), crew({ tag: doneTag('Ready') })], null]; { const ok = s.done.includes(me.id); return [[h('h2.center', null, 'Your secret role'), h('p.center.muted', null, 'Shield your phone, then press and hold.'), roleCard()], ok ? left('player', live() - s.done.length) : btn("I've seen my role", () => tx({ t: 'ready' }))]; }
     case 'pick': return iLead() ? [[h('h2', null, `You lead. Pick ${size} players.`), h('p.muted', null, `${s.team.length} of ${size} chosen. You can pick yourself.`), crew({ pick: id => { Sound.fx('stamp', .3); tx({ t: 'toggle', id }); } })], btn('Ask for a vote', () => tx({ t: 'propose' }), '', s.team.length !== size)]
       : [[h('h2', null, `${P(s.leaderId).name} is picking a team`), h('p.muted', null, `${size} players go on mission ${s.mission + 1}. Say who you trust.`), crew()], waitLine(`Vote ${s.attempt} of 5`)];
     case 'vote': { const team = h('p', null, 'Team: ', h('b', null, list(s.team.map(i => P(i).name))));
-      if ('voted' in me) return [[h('h2', null, `You chose ${me.voted ? 'Approve' : 'Reject'}`), team, crew({ tag: doneTag('Voted') })], left('vote', s.players.length - s.done.length)];
-      return [[h('h2', null, 'Send this team?'), team, h('div.choices', null, h('div.pair', null, choice('yes.jpg', 'Approve', 0, () => tx({ t: 'vote', yes: true })), choice('no.jpg', 'Reject', 1, () => tx({ t: 'vote', yes: false }))))], s.attempt === 5 ? h('p.center.warn', null, 'Last vote. If this is rejected, the pirates win.') : waitLine(`${s.done.length} of ${s.players.length} votes are in`)]; }
+      if (me.out) return [[h('h2', null, 'The crew is voting'), team, crew({ tag: doneTag('Voted') })], null];
+      if ('voted' in me) return [[h('h2', null, `You chose ${me.voted ? 'Approve' : 'Reject'}`), team, crew({ tag: doneTag('Voted') })], left('vote', live() - s.done.length)];
+      return [[h('h2', null, 'Send this team?'), team, h('div.choices', null, h('div.pair', null, choice('yes.jpg', 'Approve', 0, () => tx({ t: 'vote', yes: true })), choice('no.jpg', 'Reject', 1, () => tx({ t: 'vote', yes: false }))))], s.attempt === 5 ? h('p.center.warn', null, 'Last vote. If this is rejected, the pirates win.') : waitLine(`${s.done.length} of ${live()} votes are in`)]; }
     case 'voteResult': return [[h('div.verdict.' + (s.last.passed ? 'yes' : 'no'), { style: `animation-delay:${.25 + s.players.length * step()}s` }, h('h2', null, s.last.passed ? 'Team approved' : 'Team rejected'), h('p', null, `${s.last.yes} approve, ${s.last.no} reject`)), crew({ tag: voteTag })], canGo() ? btn(s.last.passed ? 'Set sail' : 'Continue', () => tx({ t: 'next' })) : waiting()];
     case 'mission': { const on = s.team.includes(me.id);
       if (!on || s.done.includes(me.id)) return [[h('h2', null, on ? 'Card played' : 'The ship is loading'), h('p.muted', null, `${s.done.length} of ${s.team.length} cards are in.`), crew({ tag: doneTag('Played', s.team) })], left('card', s.team.length - s.done.length)];
@@ -334,9 +338,9 @@ function action() { // [what fills the screen, the main button]
       if (mine && s.looked) { const r = me.looks[me.looks.length - 1], n = P(r.id).name; return [[h('h2.center', null, 'What you saw'), h('p.center.muted', null, 'Shield your phone, then press and hold.'), glassCard(n, r.spy), h('p.center', null, `${n} gets the Spyglass next. You can tell the truth, or lie.`)], btn('Hand it over', () => tx({ t: 'handover' }))]; }
       if (mine) return [[h('h2', null, 'You have the Spyglass'), h('p.muted', null, 'Choose one player. Only you will see if they are Crew or Pirate.'), crew({ sel: guessId, pick: id => { guessId = id; render(); }, can: p => s.canLook.includes(p.id), tag: p => !s.canLook.includes(p.id) && !isMe(p.id) ? tag('.wait', 'Held it', '–') : null })], btn(guessId ? `Look at ${P(guessId).name}` : 'Choose a player', () => { tx({ t: 'look', id: guessId }); guessId = null; }, '', !guessId)];
       return [[h('h2', null, `${who} has the Spyglass`), h('p.muted', null, s.looked ? `${who} looked at ${P(last.id).name}. Ask what they saw. They may lie.` : `${who} will secretly check one player.`), crew({ sel: s.looked ? last.id : null })], waitLine(s.looked ? 'Waiting for the Spyglass to be handed over' : 'Choosing who to check')]; }
-    case 'guess': { const sab = s.players.find(p => p.power === 'saboteur'), mine = me.power === 'saboteur';
+    case 'guess': { const sab = P(s.strikerId), mine = me.id === s.strikerId;
       return [[h('h2', null, mine ? 'Who is the Navigator?' : `${sab.name} is the Pirate Captain`), h('p.muted', null, mine ? 'One strike. Find the Navigator and the pirates steal the win.' : me.spy ? 'Pirates, talk it over. Help your Captain find the Navigator.' : 'Three ships landed safely, but the pirates get one last strike. Give nothing away.'),
-        crew({ sel: guessId, pick: mine ? id => { guessId = id; render(); } : null, can: p => !p.spy, tag: p => p.spy ? tag('.no', p.power === 'saboteur' ? 'Captain' : 'Pirate', p.power === 'saboteur' ? '★' : '') : null })], mine ? btn(guessId ? `Strike ${P(guessId).name}` : 'Choose a player', () => { tx({ t: 'strike', id: guessId }); guessId = null; }, '.danger', !guessId) : waitLine('The Pirate Captain is choosing')]; }
+        crew({ sel: guessId, pick: mine ? id => { guessId = id; render(); } : null, can: p => !p.spy, tag: p => p.spy ? tag('.no', p.id === s.strikerId ? 'Captain' : 'Pirate', p.id === s.strikerId ? '★' : '') : null })], mine ? btn(guessId ? `Strike ${P(guessId).name}` : 'Choose a player', () => { tx({ t: 'strike', id: guessId }); guessId = null; }, '.danger', !guessId) : waitLine('The Pirate Captain is choosing')]; }
     case 'end': return [[h('div.center', null, h('h2.huge', null, s.winner === 'loyal' ? 'The crew wins' : 'The pirates win'), h('p', null, s.why)), endCrew()], iHost() ? btn('Play again', () => tx({ t: 'lobby' })) : h('p.center.muted', null, `${P(s.hostId).name} can start another game.`)];
   }
 }
@@ -349,9 +353,14 @@ function glassCard(n, spy) { // same hold-to-look rule as the role card
 }
 const waitLine = t => h('p.center.muted', null, t);
 const endCrew = () => h('ul.ends', null, state.players.map((p, i) => h('li' + (p.spy ? '.spy' : '') + (p.struck ? '.struck' : ''), { style: `animation-delay:${.2 + i * step()}s` }, pic(p.face), h('b', null, p.name), h('span.r', null, p.power === 'saboteur' ? 'Captain' : p.power ? cap(p.power) : p.spy ? 'Pirate' : 'Crew'))));
+function awayBar() { // somebody is offline: offer the vote to go on without them
+  const s = state; if (s.me.out) return h('p.outnote', null, s.phase === 'end' ? 'You are back in the next game.' : 'You were voted out while you were away. You can watch, and you are back in the next game.');
+  if (!s.away || !s.away.length) return null; const a = s.away.slice().sort((x, y) => y.votes - x.votes), one = a[0], n = a.length;
+  return h('button.away' + (one.votes && !one.mine ? '.hot' : ''), { type: 'button', onclick: () => { sheet = 'away'; render(); } }, h('span', null, n > 1 ? `${n} players are offline` : `${P(one.id).name} is offline`), h('b', null, one.votes ? `Vote out: ${one.votes} of ${one.need}` : 'Vote out'));
+}
 function gameScreen() {
   const [main, foot] = action(), mid = !['roles', 'end'].includes(state.phase);
-  return [bar(), state.phase !== 'roles' ? map() : null, h('main.play.' + state.phase, null, main), h('footer.dock', null, foot,
+  return [bar(), state.phase !== 'roles' ? map() : null, h('main.play.' + state.phase, null, main), h('footer.dock', null, awayBar(), foot,
     mid ? h('div.tabs', null, link('My role', () => { sheet = 'role'; render(); }), link('Past votes', () => { sheet = 'votes'; render(); }), link('Menu', () => { sheet = 'menu'; render(); })) : null)];
 }
 function tv() {
@@ -359,14 +368,14 @@ function tv() {
   if (s.phase === 'lobby') return [bar(), h('main.tvlobby', null, h('div.center', null, h('img.qr', { src: '/qr.svg?c=' + s.code, alt: 'QR code to join' }), h('div.bigcode', null, s.code)), h('div.stack', null, h('h1', null, 'Five Ports'), h('p', null, 'Scan the code to come aboard.'), h('h2', null, `On board (${s.players.length} of ${s.max})`), crew({ big: 1 })))];
   const L = P(s.leaderId).name, size = s.sizes[s.mission], T = () => list(s.team.map(i => P(i).name)), r = s.results[s.results.length - 1];
   const say = {
-    roles: () => ['Check your secret role', `${s.done.length} of ${s.players.length} ready. ${s.spyCount} pirates are on board.`, crew({ big: 1, tag: doneTag('Ready') })],
+    roles: () => ['Check your secret role', `${s.done.length} of ${live()} ready. ${s.spyCount} pirates are on board.`, crew({ big: 1, tag: doneTag('Ready') })],
     pick: () => [`${L} is picking a team`, `${size} players go on mission ${s.mission + 1}.`, crew({ big: 1 })],
     vote: () => ['Send this team?', T(), crew({ big: 1, tag: doneTag('Voted') })],
     voteResult: () => [s.last.passed ? 'Team approved' : 'Team rejected', `${s.last.yes} approve, ${s.last.no} reject`, crew({ big: 1, tag: voteTag })],
     mission: () => ['The ship is loading', `${s.done.length} of ${s.team.length} cards are in.`, crew({ big: 1, tag: doneTag('Played', s.team) })],
     missionResult: () => [r.ok ? 'Safe landing' : 'The ship went down', tally(r, s.needs[s.results.length - 1]), crew({ big: 1 })],
     spyglass: () => { const w = P(s.holder).name, l = s.looks[s.looks.length - 1]; return [`${w} has the Spyglass`, s.looked ? `${w} looked at ${P(l.id).name}. The truth, or a lie?` : 'One player will be checked in secret.', crew({ big: 1, sel: s.looked ? l.id : null })]; },
-    guess: () => ['The Pirate Captain strikes', `${s.players.find(p => p.power === 'saboteur').name} is hunting the Navigator.`, crew({ big: 1, tag: p => p.spy ? tag('.no', p.power === 'saboteur' ? 'Captain' : 'Pirate', p.power === 'saboteur' ? '★' : '') : null })],
+    guess: () => ['The Pirate Captain strikes', `${P(s.strikerId).name} is hunting the Navigator.`, crew({ big: 1, tag: p => p.spy ? tag('.no', p.id === s.strikerId ? 'Captain' : 'Pirate', p.id === s.strikerId ? '★' : '') : null })],
     end: () => [s.winner === 'loyal' ? 'The crew wins' : 'The pirates win', s.why, endCrew()]
   }[s.phase]();
   return [bar(), map(), h('main.say.' + s.phase, null, h('h2', null, say[0]), h('p.muted', null, say[1]), say[2])];

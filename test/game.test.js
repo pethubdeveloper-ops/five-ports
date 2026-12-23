@@ -40,6 +40,34 @@ function secrets(cs, tv, real) { // look at every message every screen ever got
     }
   }
 }
+// Vote out, played directly on the rules: random games where random people drop off at any moment must always reach an end.
+const outs = (() => {
+  const { Game, MODES } = require('../game'); let kicked = 0; const seen = {}, ends = {};
+  for (let k = 0; k < 6000; k++) {
+    const g = new Game('TEST'), n = 5 + k % 16; for (let i = 0; i < n; i++) g.addPlayer('P' + i);
+    g.opts.roles = Object.keys(MODES)[k % 4]; g.opts.glass = k % 3 === 0; g.start(g.hostId); const off = new Set(), on = id => !off.has(id), pick = a => a[rnd(a.length)]; let guard = 0;
+    while (g.phase !== 'end' && ++guard < 3000) {
+      if (Math.random() < .06 && off.size < n - 2) off.add(pick(g.players).id); if (Math.random() < .02) off.clear(); g.checkKicks(on);
+      const here = g.live.filter(p => on(p.id)), gone = g.live.filter(p => !on(p.id)), phase = g.phase;
+      if (gone.length && here.length && Math.random() < .5) { const t = pick(gone); for (const p of here) { if (t.out || g.phase === 'end') break; if (!((g.kicks[t.id] || []).includes(p.id))) g.voteOut(p.id, t.id, on); g.checkKicks(on); } if (t.out) { kicked++; seen[phase] = (seen[phase] || 0) + 1; } }
+      if (g.phase === 'end') break; assert(!['pick', 'guess'].includes(g.phase) || !g.leader().out || g.phase === 'guess'); assert(!g.find(g.hostId).out, 'the host is somebody who still plays');
+      for (const p of g.players) { const v = g.view(p.id, on); assert.equal(v.me.id, p.id); if (v.phase === 'guess') assert(!g.find(v.strikerId).out && g.find(v.strikerId).spy); else if (v.phase !== 'end') assert(!v.players.some(x => 'spy' in x)); } g.view(null, on);
+      const act = f => { try { f(); } catch (e) { if (!/^(You|That|Voting|The |Pick|Only|Not yet|Look)/.test(e.message)) throw e; } };
+      if (g.phase === 'roles') here.forEach(p => act(() => g.ready(p.id)));
+      else if (g.phase === 'pick') { const L = g.leader().id; if (on(L)) { while (g.phase === 'pick' && g.team.length < g.teamSize()) { const id = pick(g.live).id; if (!g.team.includes(id)) g.toggle(L, id); } g.propose(L); assert(!g.team.some(id => g.find(id).out)); } }
+      else if (g.phase === 'vote') here.forEach(p => act(() => g.vote(p.id, Math.random() < .7)));
+      else if (g.phase === 'mission') here.forEach(p => act(() => g.play(p.id, !p.spy || Math.random() < .4)));
+      else if (g.phase === 'spyglass') act(() => { assert(!g.find(g.holder).out); if (on(g.holder)) { if (!g.looked) g.look(g.holder, pick(g.live.filter(p => g.canLook(p.id))).id); if (Math.random() < .8) g.handOver(g.holder); } });
+      else if (g.phase === 'guess') act(() => g.strike(g.striker().id, pick(g.live.filter(p => !p.spy)).id));
+      else act(() => g.next(g.hostId));
+      if (Math.random() < .03) g.expire();
+      if (k % 50 === 0) { const back = Game.from(JSON.parse(JSON.stringify(g))); assert.equal(back.phase, g.phase); }
+    }
+    assert.equal(g.phase, 'end', 'stuck in ' + g.phase); ends[g.why.replace(/P\d+/g, 'X')] = 1; g.hostId && g.lobby(g.hostId); assert(!g.players.some(p => p.out), 'everybody is back in the next game');
+  }
+  for (const p of ['roles', 'pick', 'vote', 'voteResult', 'mission', 'missionResult', 'spyglass', 'guess']) assert(seen[p] > 5, 'never tested: ' + p);
+  return kicked;
+})();
 (async () => {
   let looks = 0, games = 0, strikes = 0, stolen = 0; const wins = { loyal: 0, spies: 0 };
   await serve(5099, {}, async () => {
@@ -79,6 +107,15 @@ function secrets(cs, tv, real) { // look at every message every screen ever got
       assert.equal(cs[0].s.winner, 'loyal'); assert.equal(cs[0].s.results.length, 3); assert(cs[0].raw.some(s => /filled at random/.test(s.notice || ''))); idle++; [...cs, tv].forEach(c => c.ws.close());
     }
   });
+  // vote out over real connections, just like the stuck game: one card is missing because its player is offline
+  await serve(5096, {}, async () => {
+    const { cs } = await crew(7, 'navigator'); cs[0].tx({ t: 'start' }); await until(() => cs.every(c => c.s.phase === 'roles'), 'roles'); cs.forEach(c => c.tx({ t: 'ready' })); await until(() => cs.every(c => c.s.phase === 'pick'), 'pick');
+    const s = cs[0].s, by = id => cs.find(c => c.s.me.id === id), lead = by(s.leaderId), team = s.players.slice(0, s.sizes[0]).map(p => p.id); team.forEach(id => lead.tx({ t: 'toggle', id })); await until(() => lead.s.team.length === team.length, 'team'); lead.tx({ t: 'propose' }); await until(() => cs.every(c => c.s.phase === 'vote'), 'vote'); cs.forEach(c => c.tx({ t: 'vote', yes: true })); await until(() => cs.every(c => c.s.phase === 'voteResult'), 'voted'); cs[0].tx({ t: 'next' }); await until(() => cs.every(c => c.s.phase === 'mission'), 'mission');
+    const lost = by(team[1]), seat = lost.seat, id = lost.s.me.id, rest = cs.filter(c => c !== lost); team.filter(x => x !== id).forEach(x => by(x).tx({ t: 'play', success: true }));
+    rest[1].tx({ t: 'voteout', id }); await until(() => rest[1].oops.some(m => /back online/.test(m)), 'online players are safe'); lost.ws.close(); await until(() => rest[0].s.away.length === 1, 'offline shown'); assert.equal(rest[0].s.away[0].need, 4);
+    rest.slice(0, 3).forEach(c => c.tx({ t: 'voteout', id })); await until(() => rest[0].s.away[0].votes === 3, 'three votes'); assert.equal(rest[0].s.phase, 'mission'); await lost.open(); lost.tx({ t: 'resume', code: seat.code, token: seat.token }); await until(() => !rest[0].s.away.length, 'came back'); lost.ws.close(); await until(() => rest[0].s.away.length === 1, 'gone again'); assert.equal(rest[0].s.away[0].votes, 0, 'coming back cancels the vote');
+    rest.slice(0, 4).forEach(c => c.tx({ t: 'voteout', id })); await until(() => rest.every(c => c.s.phase === 'missionResult'), 'the game goes on'); assert(rest[0].s.players.find(p => p.id === id).out); await lost.open(); lost.tx({ t: 'resume', code: seat.code, token: seat.token }); await until(() => lost.s.me && lost.s.me.out, 'can watch'); cs.forEach(c => c.ws.close());
+  });
   // voice: only players in the same room hear it, only while the mic is on, and floods are dropped
   await serve(5097, {}, async () => {
     const WS = require('ws'), room = async n => { const r = []; for (let i = 0; i < n; i++) { const c = new C(); await c.open(); c.tx(i ? { t: 'join', code: r[0].s.code, name: 'P' + i } : { t: 'create', name: 'P0' }); await until(() => c.s, 'in'); r.push(c); } return r; };
@@ -91,5 +128,5 @@ function secrets(cs, tv, real) { // look at every message every screen ever got
     A[0].tx({ t: 'set', k: 'voice', v: false }); await until(() => !A[1].s.voice.length, 'host turns it off'); const n = A[1].v.length; say(A[0]); A[0].tx({ t: 'voice', on: true }); await sleep(300); assert.equal(A[1].v.length, n); assert(!A[1].s.voice.length);
     A[0].tx({ t: 'set', k: 'voice', v: true }); A[1].tx({ t: 'voice', on: true }); await until(() => A[0].s.voice.length === 1, 'other mic'); A[0].tx({ t: 'kick', id: A[1].s.me.id }); await sleep(300); const k = A[2].v.length; say(A[1]); await sleep(300); assert.equal(A[2].v.length, k, 'removed players cannot talk'); all.forEach(c => c.ws.close());
   });
-  console.log(`PASS: ${games} full games (${wins.loyal} crew wins, ${wins.spies} pirate wins, ${stolen} of ${strikes} last strikes hit, ${looks} Spyglass looks), ${idle} idle games finished by the clock, no secrets leaked, voices stay in their room.`);
+  console.log(`PASS: ${games} full games (${wins.loyal} crew wins, ${wins.spies} pirate wins, ${stolen} of ${strikes} last strikes hit, ${looks} Spyglass looks), ${idle} idle games finished by the clock, no secrets leaked, voices stay in their room, ${outs} offline players voted out without a stuck game.`);
 })().catch(e => { console.error('FAIL', e); process.exit(1); });

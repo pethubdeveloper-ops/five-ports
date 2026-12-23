@@ -30,9 +30,10 @@ class Rooms {
     for (const s of room.socks) if (s.pid && s.pid !== ws.pid) s.sound(out);
   }
 
+  here(room) { return new Set([...room.socks].map(s => s.pid).filter(Boolean)); }
   push(room) {
     room.game.touched = Date.now();
-    const on = new Set([...room.socks].map(s => s.pid).filter(Boolean)), screens = [...room.socks].some(s => !s.pid);
+    const on = this.here(room); room.game.checkKicks(id => on.has(id)); const screens = [...room.socks].some(s => !s.pid);
     if (!this.canTalk(room)) for (const s of room.socks) s.mic = false;
     const voice = [...room.socks].filter(s => s.pid && s.mic).map(s => ({ id: s.pid, n: s.vn }));
     for (const s of room.socks) this.send(s, { t: 'state', s: { ...room.game.view(s.pid, id => on.has(id)), screens, voice } });
@@ -71,6 +72,7 @@ class Rooms {
       case 'start': g.start(id); break; case 'ready': g.ready(id); break; case 'propose': g.propose(id); break; case 'next': g.next(id); break;
       case 'lobby': g.lobby(id); break; case 'handover': g.handOver(id); break; case 'toggle': g.toggle(id, m.id); break; case 'strike': g.strike(id, m.id); break;
       case 'voice': if (m.on && !this.canTalk(room)) throw new Oops('The host turned voice chat off.'); ws.mic = !!m.on; break;
+      case 'voteout': { const on = this.here(room); g.voteOut(id, m.id, x => on.has(x)); break; }
       case 'look': g.look(id, m.id); break; case 'set': g.set(id, m.k, m.v); break; case 'vote': g.vote(id, m.yes); break; case 'play': g.play(id, m.success); break;
       case 'leave': case 'kick': {
         const who = m.t === 'leave' ? id : m.id; if (m.t === 'kick' && id !== g.hostId) throw new Oops('Only the host can remove players.');

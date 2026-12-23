@@ -21,6 +21,10 @@ Then open http://localhost:5000. The port can be changed with the `PORT` environ
 - **Sound.** On every phone, or on one device only for playing in the same room.
 - **Voice chat.** On or off. Players start with their mic off and turn it on themselves. It needs an https link (the internet version or `play-online`), and is off when sound plays on one device.
 
+## If somebody loses connection
+
+Players who are offline can be voted out by more than half of the players who are here. Their missing mission card counts as Help, they can still watch, and they are back in the next game. Players who are online cannot be voted out.
+
 ## Numbers for each group size
 
 | Players | Pirates | Who sails, rounds 1 to 5 | Sabotages needed |
