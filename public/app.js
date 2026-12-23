@@ -49,6 +49,7 @@ function connect() {
   ws.onclose = () => { online = false; render(); setTimeout(connect, Math.min(8000, 500 * 2 ** tries++)); };
 }
 function take(s) {
+  s.voice = s.voice || []; // right after an update, an older server can still be answering
   const first = !state, was = state && state.phase, old = state; state = s;
   endsAt = s.left == null ? 0 : performance.now() + s.left;
   if (s.notice && s.noticeId !== lastNotice && !first) toast(s.notice);
