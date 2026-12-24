@@ -1,6 +1,6 @@
 // Secret Word: a voice mode. Everybody gets the same word, except the spies. 4 to 10 players.
 // Each player speaks for up to a minute, then there is one discussion with a vote. That repeats until every spy is out.
-// With only 1 spy, the spy who was voted out still gets one guess at the word, and a right guess wins the game.
+// One of the spies is the Captain Spy. If the captain is voted out, they get one guess at the word, and a right guess wins the game for the spies.
 // The functions take the Game (g) that owns the room, the players and the clock. Everything secret stays here, on the server.
 const { randomInt } = require('node:crypto');
 const WMIN = 4, WMAX = 10, PATIENCE = 3; // after this many votes in a row that remove nobody, the spies win
@@ -30,13 +30,18 @@ module.exports = (need, shuffle) => {
     if (!spies(g).length) over(g, 'loyal', g.word.spies > 1 ? 'Every spy is out.' : 'The spy is out.'); else if (spies(g).length >= crew(g).length) over(g, 'spies', 'There are not enough crew left to outvote them.'); return g.phase === 'over';
   };
   const round = g => { // everybody still in speaks once; each round starts one seat further
-    const w = g.word; w.round++; w.first = (w.first + 1) % g.n; const seats = [...g.players.slice(w.first), ...g.players.slice(0, w.first)].filter(p => !p.out); Object.assign(w, { order: ids(seats), at: 0, votes: {}, last: null }); go(g, 'turn');
+    const w = g.word; w.round++; w.first = (w.first + 1) % g.n; const seats = [...g.players.slice(w.first), ...g.players.slice(0, w.first)].filter(p => !p.out); Object.assign(w, { order: ids(seats), at: 0, lap: 1, laps: g.opts.laps || 1, votes: {}, last: null }); go(g, 'turn');
   };
-  const nextTurn = g => { const w = g.word; do w.at++; while (w.at < w.order.length && g.find(w.order[w.at]).out); go(g, w.at >= w.order.length ? 'talk' : 'turn'); };
+  const nextTurn = g => { const w = g.word; do w.at++; while (w.at < w.order.length && g.find(w.order[w.at]).out); if (w.at >= w.order.length && w.lap < w.laps) { w.lap++; w.order = w.order.filter(id => !g.find(id).out); w.at = 0; } go(g, w.at >= w.order.length ? 'talk' : 'turn'); }; // the host chooses how many turns everybody gets before the vote
   const count = g => {
     const w = g.word, tally = {}; for (const id of Object.values(w.votes)) tally[id] = (tally[id] || 0) + 1;
     const top = Math.max(0, ...Object.values(tally)), most = Object.keys(tally).filter(id => tally[id] === top), id = most.length === 1 ? most[0] : null;
     w.last = { id, votes: { ...w.votes }, top }; if (id) { const p = g.find(id); p.out = true; p.caught = true; w.last.spy = p.spy; w.idle = 0; } else w.idle++; go(g, 'caught');
+  };
+  const pickSpies = (g, k) => { // chance, with a memory: each recent turn as the spy makes the next one much less likely, but never impossible, or everybody could rule that player out
+    const left = shuffle(g.players), bad = []; const weight = p => Math.max(1, Math.round(100000 * 0.12 ** (p.spied || 0)));
+    while (bad.length < k) { let r = randomInt(left.reduce((a, p) => a + weight(p), 0)), i = 0; while ((r -= weight(left[i])) >= 0) i++; bad.push(left.splice(i, 1)[0].id); }
+    g.players.forEach(p => { p.spied = (p.spied || 0) * 0.6 + (bad.includes(p.id) ? 1 : 0); }); return bad;
   };
   const full = g => g.live.every(p => p.id in g.word.votes);
   const W = {
@@ -45,8 +50,8 @@ module.exports = (need, shuffle) => {
       need(g.n <= WMAX, `Secret Word is for ${WMIN} to ${WMAX} players.`);
       const topic = TOPICS[g.opts.topic] ? g.opts.topic : Object.keys(TOPICS)[randomInt(Object.keys(TOPICS).length)]; g.used = g.used || [];
       let free = TOPICS[topic].filter(x => !g.used.includes(x)); if (!free.length) { g.used = g.used.filter(x => !TOPICS[topic].includes(x)); free = TOPICS[topic]; } // no repeats until a topic runs dry
-      const word = free[randomInt(free.length)], bad = shuffle(ids(g.players)).slice(0, spiesFor(g.n)); g.used.push(word);
-      g.players.forEach(p => { p.spy = bad.includes(p.id); p.ready = false; delete p.out; delete p.caught; delete p.set; }); g.kicks = {};
+      const word = free[randomInt(free.length)], bad = pickSpies(g, spiesFor(g.n)); g.used.push(word);
+      g.players.forEach(p => { p.spy = bad.includes(p.id); p.ready = false; delete p.out; delete p.caught; delete p.captain; delete p.set; }); g.find(bad[randomInt(bad.length)]).captain = true; g.kicks = {};
       Object.assign(g, { winner: null, why: '', log: [], results: [] });
       g.word = { topic, word, round: 0, spies: bad.length, first: randomInt(g.n), order: [], at: 0, votes: {}, idle: 0, last: null, guess: null, options: shuffle([word, ...shuffle(TOPICS[topic].filter(x => x !== word)).slice(0, 11)]) }; go(g, 'secret');
     },
@@ -57,11 +62,12 @@ module.exports = (need, shuffle) => {
     },
     decode(g, by, word) {
       const w = g.word; need(g.phase === 'decode' && w.last.id === by, 'Only the spy can guess.'); need(w.options.includes(word), 'Choose one of the words.'); w.guess = word; const n = g.find(by).name;
-      if (word === w.word) over(g, 'spies', `${n} was voted out, but guessed the word.`); else over(g, 'loyal', `${n} was voted out and guessed ${word}.`);
+      if (word === w.word) over(g, 'spies', `${n}, the Captain Spy, was voted out but guessed the word.`); else W.missed(g, `${n} guessed ${word}, and that was wrong.`);
     },
+    missed(g, text) { if (!spies(g).length) return over(g, 'loyal', `${text} ${g.word.spies > 1 ? 'Every spy is' : 'The spy is'} out.`); if (settled(g)) return; g.say(text + ' The game goes on.'); round(g); }, // the other spies play on
     next(g, by) { need(by === g.hostId, 'Only the host can continue.'); need(g.phase === 'caught', 'Not yet.'); W.advance(g); },
-    advance(g) { const w = g.word; if (w.last.spy && w.spies === 1) return go(g, 'decode'); if (settled(g)) return; if (w.idle >= PATIENCE) return over(g, 'spies', `${PATIENCE} votes in a row caught nobody.`); round(g); },
-    expire(g) { if (g.phase === 'secret') round(g); else if (g.phase === 'turn') nextTurn(g); else if (g.phase === 'talk') count(g); else if (g.phase === 'caught') W.advance(g); else if (g.phase === 'decode') over(g, 'loyal', 'The spy was voted out and ran out of time to guess.'); else g.deadline = 0; },
+    advance(g) { const w = g.word; if (w.last.spy && g.find(w.last.id).captain) return go(g, 'decode'); if (settled(g)) return; if (w.idle >= PATIENCE) return over(g, 'spies', `${PATIENCE} votes in a row caught nobody.`); round(g); },
+    expire(g) { if (g.phase === 'secret') round(g); else if (g.phase === 'turn') nextTurn(g); else if (g.phase === 'talk') count(g); else if (g.phase === 'caught') W.advance(g); else if (g.phase === 'decode') W.missed(g, 'The Captain Spy ran out of time to guess.'); else g.deadline = 0; },
     putOut(g, p) { // an offline player was voted out
       const w = g.word, ph = g.phase; if (ph === 'over' || ph === 'caught' || ph === 'decode' || settled(g)) return; // after a vote, the next step checks who is left
       if (ph === 'secret') { if (g.live.every(x => x.ready)) round(g); }
@@ -72,14 +78,14 @@ module.exports = (need, shuffle) => {
     mayTalk(g, id) { const p = g.find(id); return g.phase === 'turn' ? g.word.order[g.word.at] === id : g.phase === 'over' || (g.phase === 'decode' && g.word.last.id === id) || !(p && p.out); }, // one voice at a time in the turns; players who are out only listen
     view(g, me, v) { // v already holds the players, the room and the clock
       const w = g.word, ph = g.phase, end = ph === 'over';
-      v.players.forEach(o => { const p = g.find(o.id); if (p.caught) o.caught = true; if (end || p.caught) o.spy = p.spy; });
+      v.players.forEach(o => { const p = g.find(o.id); if (p.caught) o.caught = true; if (end || p.caught) { o.spy = p.spy; if (p.captain) o.captain = true; } });
       v.word = { round: w.round, spies: w.spies }; if (g.opts.hint || end || (me && !me.spy)) v.word.topic = w.topic;
-      if (ph === 'turn') Object.assign(v.word, { turn: w.order[w.at], order: w.order.slice(w.at) });
+      if (ph === 'turn') Object.assign(v.word, { turn: w.order[w.at], order: w.order.slice(w.at), lap: w.lap || 1, laps: w.laps || 1 });
       if (ph === 'secret') v.done = g.live.filter(p => p.ready).map(p => p.id); if (ph === 'talk') v.done = Object.keys(w.votes); // who voted, not for whom
-      if (ph === 'caught' || ph === 'decode') v.word.last = { ...w.last, left: spies(g).length }; if (ph === 'decode') v.word.options = w.options;
+      if (ph === 'caught' || ph === 'decode') v.word.last = { ...w.last, left: spies(g).length }; if (ph === 'decode' && (!spies(g).length || (me && (!me.spy || me.id === w.last.id)))) v.word.options = w.options; // spies who are still playing must not see the list
       if (end) { v.word.word = w.word; v.winner = g.winner; v.why = g.why; }
       if (!me) return v; if (me.out) v.me.out = true; if (me.caught) v.me.caught = true; v.me.spy = me.spy;
-      if (me.spy) v.me.partners = g.players.filter(p => p.spy && p.id !== me.id).map(p => p.id); else v.me.word = w.word; // a spy is only told that they have no word
+      if (me.spy) { v.me.captain = !!me.captain; v.me.partners = g.players.filter(p => p.spy && p.id !== me.id).map(p => p.id); v.me.chief = g.players.filter(p => p.captain).map(p => p.id)[0]; } else v.me.word = w.word; // a spy is only told that they have no word
       if (ph === 'talk' && me.id in w.votes) v.me.voted = w.votes[me.id];
       return v;
     }

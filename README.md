@@ -24,7 +24,7 @@ Then open http://localhost:5000. The port can be changed with the `PORT` environ
 
 ## Secret Word mode
 
-A voice game for 4 to 10 players, chosen in the lobby's mode list. Everyone gets the same word, except the spies: 1 spy with 4 or 5 players, 2 with 6 to 8, and 3 with 9 or 10. Each player describes the word for up to a minute, and only the speaker is heard. Then there is a 5-minute discussion with a vote. This repeats until every spy is out. With only 1 spy, the spy who was voted out gets one guess at the word, and a right guess wins. The words are in `word.js`, under `TOPICS`; add your own there.
+A voice game for 4 to 10 players, chosen in the lobby's mode list. Everyone gets the same word, except the spies: 1 spy with 4 or 5 players, 2 with 6 to 8, and 3 with 9 or 10. Each player describes the word for up to a minute, and only the speaker is heard. The host chooses 1 to 5 turns for each player before the vote. Then there is a 5-minute discussion with a vote. This repeats until every spy is out. One spy is the Captain Spy, who gets one guess at the word after being voted out. A right guess wins for the spies. The words are in `word.js`, under `TOPICS`; add your own there.
 
 ## Late friends and forgotten taps
 

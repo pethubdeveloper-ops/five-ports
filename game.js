@@ -26,7 +26,7 @@ const MODES = {
 };
 const EXTRAS = ['lookout', 'forger', 'smuggler', 'stowaway']; // what the host can switch on in 'custom'
 const BAD = ['saboteur', 'forger', 'smuggler', 'stowaway']; // when a small game has too few pirates, the last ones stay home
-const CHOICES = { hint: [true, false], roles: [...Object.keys(MODES), 'custom', 'word'], minutes: [0, 1, 2, 3, 5], sound: ['all', 'one'], voice: [true, false], glass: [true, false], ...Object.fromEntries(EXTRAS.map(k => [k, [true, false]])) };
+const CHOICES = { hint: [true, false], laps: [1, 2, 3, 4, 5], roles: [...Object.keys(MODES), 'custom', 'word'], minutes: [0, 1, 2, 3, 5], sound: ['all', 'one'], voice: [true, false], glass: [true, false], ...Object.fromEntries(EXTRAS.map(k => [k, [true, false]])) };
 const ROUND_MIN = [5, 5, 3, 3, 1]; // the time gets shorter every round (opts.minutes 0); the host can pick one fixed time instead
 const SHORT = { voteResult: 15, missionResult: 40 }; // seconds a result stays up before the game moves on by itself
 
@@ -43,7 +43,7 @@ const IDLE = ['lobby', 'end', 'over'];
 class Game {
   constructor(code) {
     this.code = code; this.players = []; this.hostId = null; this.phase = 'lobby'; this.log = []; this.kicks = {}; this.guests = []; this.touched = Date.now();
-    this.opts = { topic: 'any', hint: true, roles: 'navigator', minutes: 0, sound: 'all', voice: true, glass: false, lookout: true, forger: true, smuggler: false, stowaway: false }; this.deadline = 0; this.notice = null; this.noticeId = 0;
+    this.opts = { topic: 'any', hint: true, laps: 1, roles: 'navigator', minutes: 0, sound: 'all', voice: true, glass: false, lookout: true, forger: true, smuggler: false, stowaway: false }; this.deadline = 0; this.notice = null; this.noticeId = 0;
   }
   set(by, k, v) {
     need(by === this.hostId, 'Only the host can change this.');
@@ -276,7 +276,7 @@ class Game {
   lobby(by) {
     need(by === this.hostId, 'Only the host can do that.');
     this.mission = 0; this.go('lobby'); this.log = []; this.results = []; this.word = null; this.notice = null;
-    this.players.forEach(p => { delete p.spy; delete p.face; delete p.power; delete p.ready; delete p.out; delete p.caught; delete p.set; }); this.kicks = {};
+    this.players.forEach(p => { delete p.spy; delete p.face; delete p.power; delete p.ready; delete p.out; delete p.caught; delete p.captain; delete p.set; }); this.kicks = {};
     this.players.push(...this.guests); this.guests = []; // the spectators come aboard
   }
   waiting() { // whose tap the game needs right now
