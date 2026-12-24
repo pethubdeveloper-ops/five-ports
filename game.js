@@ -26,7 +26,8 @@ const MODES = {
 };
 const EXTRAS = ['lookout', 'forger', 'smuggler', 'stowaway']; // what the host can switch on in 'custom'
 const BAD = ['saboteur', 'forger', 'smuggler', 'stowaway']; // when a small game has too few pirates, the last ones stay home
-const CHOICES = { roles: [...Object.keys(MODES), 'custom'], minutes: [1, 2, 3, 5], sound: ['all', 'one'], voice: [true, false], glass: [true, false], ...Object.fromEntries(EXTRAS.map(k => [k, [true, false]])) };
+const CHOICES = { roles: [...Object.keys(MODES), 'custom'], minutes: [0, 1, 2, 3, 5], sound: ['all', 'one'], voice: [true, false], glass: [true, false], ...Object.fromEntries(EXTRAS.map(k => [k, [true, false]])) };
+const ROUND_MIN = [5, 5, 3, 3, 1]; // the time gets shorter every round (opts.minutes 0); the host can pick one fixed time instead
 const SHORT = { voteResult: 15, missionResult: 40 }; // seconds a result stays up before the game moves on by itself
 
 function shuffle(a) {
@@ -40,7 +41,7 @@ const need = (ok, msg) => { if (!ok) throw new Oops(msg); };
 class Game {
   constructor(code) {
     this.code = code; this.players = []; this.hostId = null; this.phase = 'lobby'; this.log = []; this.kicks = {}; this.guests = []; this.touched = Date.now();
-    this.opts = { roles: 'navigator', minutes: 5, sound: 'all', voice: true, glass: false, lookout: true, forger: true, smuggler: false, stowaway: false }; this.deadline = 0; this.notice = null; this.noticeId = 0;
+    this.opts = { roles: 'navigator', minutes: 0, sound: 'all', voice: true, glass: false, lookout: true, forger: true, smuggler: false, stowaway: false }; this.deadline = 0; this.notice = null; this.noticeId = 0;
   }
   set(by, k, v) {
     need(by === this.hostId, 'Only the host can change this.');
@@ -49,7 +50,7 @@ class Game {
     this.opts[k] = v;
   }
   go(phase) { // every step has a clock, so one idle phone cannot stop the game
-    this.phase = phase; const s = SHORT[phase] || (['roles', 'pick', 'vote', 'mission', 'guess', 'spyglass'].includes(phase) ? this.opts.minutes * 60 : 0);
+    this.phase = phase; const s = SHORT[phase] || (['roles', 'pick', 'vote', 'mission', 'guess', 'spyglass'].includes(phase) ? (this.opts.minutes || ROUND_MIN[Math.min(this.mission || 0, 4)]) * 60 : 0); this.total = s;
     this.deadline = s ? Date.now() + s * 1000 * Game.speed : 0;
   }
   say(text) { this.notice = text; this.noticeId++; }
@@ -92,6 +93,7 @@ class Game {
     need(by === this.hostId, 'Only the host can start.');
     need(this.phase === 'lobby', 'The game is already running.');
     need(this.n >= MIN, `You need at least ${MIN} players.`);
+    const slow = this.unready(); need(!slow.length, `${slow.length === 1 ? this.find(slow[0]).name + ' is' : slow.length + ' players are'} not ready yet.`);
     const must = this.cast(this.n).on, order = shuffle(this.players);
     const deck = k => { // pop() deals special roles first, then every spare portrait once, then repeats
       const spare = SPARE[k], own = must.filter(f => f in spare), free = Object.keys(spare).filter(f => !must.includes(f)).map(f => spare[f]);
@@ -99,13 +101,15 @@ class Game {
       return [...[1, 2, 3, 4, 5, 6, 7].flatMap(() => shuffle(base)), ...shuffle(once), ...shuffle(own)];
     };
     const good = deck('good'), bad = deck('bad');
-    order.forEach((p, i) => { p.spy = i < PLAN[this.n][0]; p.face = p.spy ? bad.pop() : good.pop(); p.power = must.includes(p.face) ? p.face : null; p.ready = false; delete p.out; });
+    order.forEach((p, i) => { p.spy = i < PLAN[this.n][0]; p.face = p.spy ? bad.pop() : good.pop(); p.power = must.includes(p.face) ? p.face : null; p.ready = false; delete p.out; delete p.set; });
     this.kicks = {};
     this.special = must; this.looks = []; this.looked = false;
     Object.assign(this, { mission: 0, attempt: 1, leaderIdx: randomInt(this.n), results: [], log: [], team: [], votes: {}, cards: {}, last: null, winner: null, why: '', struck: null });
     this.holder = this.opts.glass ? this.players[(this.leaderIdx + this.n - 1) % this.n].id : null; // the last player to lead gets the Spyglass first
     this.go('roles');
   }
+  unready() { return this.players.filter(p => !p.set && p.id !== this.hostId).map(p => p.id); } // the host is ready when they press start
+  aboard(by, on) { need(this.phase === 'lobby', 'The game is already running.'); this.find(by).set = on === true; }
   ready(by) {
     need(this.phase === 'roles', 'That step is over.');
     this.find(by).ready = true;
@@ -172,7 +176,7 @@ class Game {
         if (this.players.some(p => p.power === 'navigator')) return this.go('guess');
         return this.finish('loyal', 'Three ships landed safely.');
       }
-      if (bad === 3) return this.finish('spies', 'Three ships were sunk.');
+      if (bad === 3) return this.finish('spies', 'Three missions failed and the ship blew up.');
       this.mission++; this.attempt = 1; this.pass();
       if (this.holder && this.results.length >= 2) return this.openGlass();
       this.newPick();
@@ -257,13 +261,13 @@ class Game {
   finish(winner, why) { Object.assign(this, { winner, why }); this.go('end'); }
   lobby(by) {
     need(by === this.hostId, 'Only the host can do that.');
-    this.go('lobby'); this.log = []; this.results = []; this.notice = null;
-    this.players.forEach(p => { delete p.spy; delete p.face; delete p.power; delete p.ready; delete p.out; }); this.kicks = {};
+    this.mission = 0; this.go('lobby'); this.log = []; this.results = []; this.notice = null;
+    this.players.forEach(p => { delete p.spy; delete p.face; delete p.power; delete p.ready; delete p.out; delete p.set; }); this.kicks = {};
     this.players.push(...this.guests); this.guests = []; // the spectators come aboard
   }
   waiting() { // whose tap the game needs right now
     const g = this.phase, live = this.live.map(p => p.id), go = () => [...new Set([this.leader().id, this.hostId])];
-    const ids = g === 'lobby' ? (this.n >= MIN ? [this.hostId] : []) : g === 'end' ? [this.hostId] : g === 'roles' ? this.live.filter(p => !p.ready).map(p => p.id) : g === 'pick' ? [this.leader().id]
+    const ids = g === 'lobby' ? (this.unready().length ? this.unready() : this.n >= MIN ? [this.hostId] : []) : g === 'end' ? [this.hostId] : g === 'roles' ? this.live.filter(p => !p.ready).map(p => p.id) : g === 'pick' ? [this.leader().id]
       : g === 'vote' ? live.filter(id => !(id in this.votes)) : g === 'mission' ? this.team.filter(id => !(id in this.cards)) : g === 'spyglass' ? [this.holder] : g === 'guess' ? [this.striker().id] : go();
     return ids.filter(id => ['lobby', 'end'].includes(g) || live.includes(id));
   }
@@ -274,14 +278,14 @@ class Game {
     const v = {
       code: this.code, phase: g, hostId: this.hostId, min: MIN, max: MAX,
       players: this.players.map(p => {
-        const o = { id: p.id, name: p.name, online: online(p.id) }; if (p.out) o.out = true;
+        const o = { id: p.id, name: p.name, online: online(p.id) }; if (p.out) o.out = true; if (g === 'lobby') o.ready = p.id === this.hostId || !!p.set;
         if (end) { o.spy = p.spy; o.face = p.face; if (p.power) o.power = p.power; if (this.struck === p.id) o.struck = true; }
         else if (g === 'guess' && p.spy) { o.spy = true; if (p.power === 'saboteur') o.power = 'saboteur'; } // the spies step forward
         return o;
       }),
       me: me ? { id: me.id, name: me.name } : guest ? { id: guest.id, name: guest.name, guest: true, out: true } : null, waiting: this.waiting(),
       guests: this.guests.map(p => ({ id: p.id, name: p.name, online: online(p.id) })), opts: this.opts,
-      left: this.deadline ? Math.max(0, this.deadline - Date.now()) : null, notice: this.notice, noticeId: this.noticeId
+      total: this.total || 0, left: this.deadline ? Math.max(0, this.deadline - Date.now()) : null, notice: this.notice, noticeId: this.noticeId
     };
     if (g === 'lobby') { v.plan = { ...planFor(this.n), ...this.cast(this.n) }; return v; }
     Object.assign(v, {

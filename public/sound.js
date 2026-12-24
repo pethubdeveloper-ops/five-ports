@@ -4,6 +4,7 @@ const Sound = (() => {
   const LOOPS = { jig: 68.352, tense: 45.714286, sea: 8, lament: 66.206897 }, LEVEL = { jig: .30, tense: .30, sea: .16, lament: .36 };
   const FX = { boom: [.25, 4.2], crack: [4.7, 1.227], thunder: [6.177, 5], splash: [11.427, 2.2], flip: [13.877, .16], stamp: [14.287, .4], tick: [14.937, .08], bell: [15.267, 2.8], gold: [18.317, 1.18], gulls: [19.747, 2.16], cannon: [22.157, 1.6], deep: [24.007, 3.8], creak: [28.057, 1.55], swoosh: [29.857, .9] };
   const DELAY = .026; // mp3 files start with a few silent milliseconds
+  let hot = null; // the last-minute track, tied to the clock
   let ctx, out, bufs = {}, playing = {}, want = '', allowed = true, sting;
   let muted = (() => { try { return localStorage.getItem('fiveports-mute') === '1'; } catch { return false; } })();
   // Four sliders, 0 to 100. 70 is normal, 100 is about twice as loud.
@@ -21,7 +22,7 @@ const Sound = (() => {
   let keep = () => false; // voice chat keeps going when the player looks at another window
   function fade(p, to, s) { const g = p.g.gain, n = ctx.currentTime; g.cancelScheduledValues(n); g.setValueAtTime(g.value, n); g.linearRampToValueAtTime(to, n + s); }
   function sync() { // start what should be heard, fade out the rest
-    if (!ctx) return; const need = quiet() || !want ? [] : [want, 'sea'];
+    if (!ctx) return; const need = quiet() || !want ? [] : hot ? ['sea'] : [want, 'sea'];
     for (const n in playing) if (!need.includes(n)) { const p = playing[n]; delete playing[n]; fade(p, 0, 1.4); setTimeout(() => { try { p.s.stop(); } catch {} }, 1600); }
     for (const n of need) if (!playing[n]) {
       const p = playing[n] = { g: ctx.createGain(), s: ctx.createBufferSource() }; p.g.gain.value = 0; p.g.connect(bus.music);
@@ -30,6 +31,14 @@ const Sound = (() => {
   }
   const setOut = () => { if (ctx) { out.gain.setTargetAtTime(quiet() ? 0 : 1, ctx.currentTime, .08); sync(); } };
   return {
+    load(n) { if (ctx) get(n).catch(() => {}); },
+    thrill(end) { // end = when the time runs out (performance.now), 0 = stop. The track is 60 seconds long and builds up to that moment
+      if (!ctx || Math.abs((hot ? hot.end : 0) - end) < 1500) return;
+      if (hot) { const p = hot; hot = null; fade(p, 0, .5); setTimeout(() => { try { p.s.stop(); } catch {} }, 700); }
+      if (end) { const p = hot = { end, g: ctx.createGain(), s: ctx.createBufferSource() }; p.g.gain.value = 0; p.g.connect(bus.music);
+        get('thrill').then(b => { if (hot !== p) return; const at = 60 - (end - performance.now()) / 1000; p.s.buffer = b; p.s.connect(p.g); p.s.start(ctx.currentTime + Math.max(0, -at), DELAY + Math.max(0, at)); fade(p, .55, .6); }).catch(() => {}); }
+      sync();
+    },
     music(n) { if (want === n) return; want = n; sync(); },
     fx(n, loud = 1, wait = 0) { if (!ctx || quiet() || ctx.state !== 'running') return; get('fx').then(b => { const s = ctx.createBufferSource(), g = ctx.createGain(); s.buffer = b; g.gain.value = loud; s.connect(g); g.connect(bus.fx); s.start(ctx.currentTime + wait, FX[n][0] + DELAY - .01, FX[n][1] + .03); }).catch(() => {}); },
     sting(n) { if (!ctx || quiet() || ctx.state !== 'running') return; for (const k in playing) if (k !== 'sea') { fade(playing[k], .03, .25); setTimeout(() => { if (playing[k]) fade(playing[k], LEVEL[k], 2.5); }, 5200); } get(n).then(b => { const s = ctx.createBufferSource(), g = ctx.createGain(); s.buffer = b; g.gain.value = .75; s.connect(g); g.connect(bus.music); s.start(); sting = s; }).catch(() => {}); },
@@ -38,6 +47,6 @@ const Sound = (() => {
     duck(d) { if (d === ducked) return; ducked = d; setBus('music'); }, // the music steps back while somebody talks
     allow(a) { if (allowed === a) return; allowed = a; setOut(); },
     toggle() { muted = !muted; try { localStorage.setItem('fiveports-mute', muted ? '1' : '0'); } catch {} setOut(); return muted; },
-    get muted() { return muted; }, get allowed() { return allowed; }, get waiting() { return !ctx || ctx.state !== 'running'; }, get debug() { return { want, on: Object.keys(playing), state: ctx && ctx.state }; }
+    get muted() { return muted; }, get allowed() { return allowed; }, get waiting() { return !ctx || ctx.state !== 'running'; }, get debug() { return { want, hot: !!hot, on: Object.keys(playing), state: ctx && ctx.state }; }
   };
 })();

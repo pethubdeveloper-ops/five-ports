@@ -76,7 +76,7 @@ class Rooms {
       return this.send(ws, { t: 'nudged', to: who.map(x => g.find(x).name) });
     }
     switch (m.t) {
-      case 'start': g.start(id); break; case 'ready': g.ready(id); break; case 'propose': g.propose(id); break; case 'next': g.next(id); break;
+      case 'start': g.start(id); break; case 'ready': g.ready(id); break; case 'aboard': g.aboard(id, m.on); break; case 'propose': g.propose(id); break; case 'next': g.next(id); break;
       case 'lobby': g.lobby(id); break; case 'handover': g.handOver(id); break; case 'toggle': g.toggle(id, m.id); break; case 'strike': g.strike(id, m.id); break;
       case 'voice': if (m.on && !this.canTalk(room)) throw new Oops('The host turned voice chat off.'); ws.mic = !!m.on; break;
       case 'voteout': { const on = this.here(room); g.voteOut(id, m.id, x => on.has(x)); break; }

@@ -2,7 +2,7 @@
 const $ = id => document.getElementById(id), $app = $('app'), $toast = $('toast'), $cine = $('cine'), $sea = $('sea'), $tale = $('tale');
 const KEY = 'fiveports-seat';
 let ws, state = null, watching = null, online = false, peek = false, tries = 0, toastTimer, sheet = null, lastKey = '', pending = false;
-let endsAt = 0, lastNotice = 0, cine = null, seenResult = null, lastTick = 0, wake = null;
+let endsAt = 0, lastNotice = 0, cine = null, seenResult = null, lastTick = 0, wasHot = false, roundSeen = -1, wake = null;
 let seat = load();
 const params = new URLSearchParams(location.search), four = k => (params.get(k) || '').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4);
 const roomParam = four('room'), screenParam = four('screen');
@@ -70,6 +70,9 @@ function take(s) {
 function cues(s) {
   if (s.phase === 'roles') { Sound.fx('bell', .7); buzz(60); }
   if (s.phase === 'pick' && s.me && s.me.id === s.leaderId) { Sound.fx('bell', .7); buzz([60, 60, 60]); }
+  if (s.phase === 'pick' && s.attempt === 1 && s.mission !== roundSeen && !s.opts.minutes && s.total) { // the clock gets shorter
+    roundSeen = s.mission; const m = s.total / 60, less = [5, 5, 3, 3, 1][s.mission - 1] !== m; if (s.mission && less) { toast(m === 1 ? 'Final round! Only 1 minute for each step.' : `Round ${s.mission + 1}. Now only ${m} minutes for each step.`); Sound.fx('thunder', .7); buzz([200, 100, 200]); }
+  }
   if (s.phase === 'vote') { Sound.fx('swoosh', .6); buzz(50); }
   if (s.phase === 'voteResult') { s.players.forEach((p, i) => Sound.fx('stamp', .5, .15 + i * step())); Sound.fx(s.last.passed ? 'gold' : 'crack', .5, .3 + s.players.length * step()); }
   if (s.phase === 'mission') { Sound.fx('creak', .7); if (s.me && s.team.includes(s.me.id)) buzz([80, 60, 80]); }
@@ -80,6 +83,11 @@ function cues(s) {
 function finale() { Sound.sting(state.winner === 'loyal' ? 'win' : 'lose'); }
 
 /* ---------- the mission film ---------- */
+function fate(s) { // the same ship sails every mission, and it remembers its wounds
+  const r = s.results[s.results.length - 1], bad = s.results.filter(x => !x.ok).length, good = s.results.length - bad;
+  if (r.ok) return good === 3 ? ['Home at last!', 'Three ports reached. The crew made it.'] : ['The ship sails on', bad ? 'She is damaged, but still sailing.' : 'Not a scratch on her.'];
+  return [['The ship is hit!', 'She is damaged. Two more and she explodes.'], ['Heavy damage!', 'One more Sabotage win and she explodes.'], ['The ship exploded!', 'Nothing left but fire.']][Math.min(bad, 3) - 1];
+}
 async function playMission(s) {
   const r = s.results[s.results.length - 1], n = r.team.length, me = cine = { skip: null }; peek = false; sheet = null;
   const need = s.needs[s.results.length - 1], few = n < 6;
@@ -91,14 +99,14 @@ async function playMission(s) {
   $cine.replaceChildren(h('div.top', null, title, sub), h('div.cards', { style: `--per:${n > 5 ? Math.ceil(n / 2) : n}` }, faces), h('button.skip', { type: 'button', onclick: () => me.skip() }, 'Skip')); $cine.hidden = false; $cine.className = 'on'; document.body.classList.add('film');
   Sound.music('tense');
   const line = (t, p, cls) => { title.textContent = t; sub.textContent = p; sub.className = ''; const top = title.parentNode; top.classList.remove('hit'); void top.offsetWidth; top.classList.add('hit'); $cine.className = 'on ' + cls; };
-  const verdict = () => { line(r.ok ? 'Safe landing' : 'The ship went down', tally(r, need), r.ok ? 'win' : 'lose'); Sound.sting(r.ok ? 'win' : 'lose'); buzz(r.ok ? [40, 60, 40, 60, 160] : [300, 80, 500]); };
+  const verdict = () => { line(fate(s)[0], tally(r, need), r.ok ? 'win' : 'lose'); Sound.sting(r.ok ? 'win' : 'lose'); buzz(r.ok ? [40, 60, 40, 60, 160] : [300, 80, 500]); };
   let hits = 0;
   const film = (async () => {
-    const pictures = Sea.usable && !Sea.reduced ? Sea.mission(r.ok, outAt) : wait((outAt + 3.5) * 1000);
+    const pictures = Sea.usable && !Sea.reduced ? Sea.mission(r.ok, outAt, { before: s.results.slice(0, -1).filter(x => !x.ok).length, last: s.results.filter(x => x.ok).length === 3 }) : wait((outAt + 3.5) * 1000);
     if (!Sea.usable || Sea.reduced) $cine.classList.add(r.ok ? 'stillwin' : 'stilllose');
     await wait(1900);
     for (const f of faces) { if (cine !== me) return; f.classList.add('open'); Sound.fx('flip', .9); if (!cards[faces.indexOf(f)]) { Sound.fx('stamp', .9, .2); buzz(90); sub.textContent = `Sabotage ${++hits} of ${need} needed`; sub.className = 'hot'; } await wait(gap * 1000); }
-    await wait(750); if (cine !== me) return; verdict(); await pictures;
+    await wait(750 + (s.results.filter(x => !x.ok).length === 3 && !r.ok && Sea.usable && !Sea.reduced ? 1700 : 0)); if (cine !== me) return; verdict(); await pictures;
   })();
   await Promise.race([film, skipped]); if (cine !== me) return;
   $cine.className = 'on bye'; await wait(420); if (cine !== me) return;
@@ -136,10 +144,12 @@ const ROLES = { simple: ['Simple', 'Crew against pirates. Good for first-timers.
 
 function clock() { return h('div.clock', { role: 'timer', hidden: !endsAt, 'aria-label': 'Time left' }, h('i'), h('b', null, '')); }
 function tickClock() {
-  const el = document.querySelector('.clock'); if (!el || !state) return; const left = endsAt ? Math.max(0, (endsAt - performance.now()) / 1000) : 0; el.hidden = !endsAt || !!cine;
-  const s = Math.ceil(left), total = { voteResult: 15, missionResult: 40 }[state.phase] || state.opts.minutes * 60;
+  const el = document.querySelector('.clock'); if (!el || !state) { Sound.thrill(0); document.body.classList.remove('lastmin', 'lastten'); return; } const left = endsAt ? Math.max(0, (endsAt - performance.now()) / 1000) : 0; el.hidden = !endsAt || !!cine;
+  const s = Math.ceil(left), total = { voteResult: 15, missionResult: 40 }[state.phase] || state.total || state.opts.minutes * 60 || 300;
   const txt = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; if (el.lastChild.textContent !== txt) el.lastChild.textContent = txt;
-  el.style.setProperty('--k', Math.min(1, left / total)); const hot = left <= 30 && total > 60; el.classList.toggle('hot', hot);
+  el.style.setProperty('--k', Math.min(1, left / total)); const live = !!endsAt && !cine && !story && total > 40, hot = live && left <= 60 && left > 0; el.classList.toggle('hot', hot); document.body.classList.toggle('lastmin', hot); document.body.classList.toggle('lastten', hot && left <= 10);
+  Sound.thrill(hot ? endsAt : 0); if (live && left < 100) Sound.load('thrill');
+  if (hot && !wasHot && s > 50 && total > 60) { toast('Last minute!'); buzz([120, 80, 120]); } wasHot = hot;
   if (hot && s <= 10 && s > 0 && s !== lastTick) { lastTick = s; Sound.fx('tick', .8); }
 }
 setInterval(tickClock, 200);
@@ -186,7 +196,7 @@ function map() {
     h('ol.ports', null, s.sizes.map((n, i) => {
       const r = i < shown ? s.results[i] : null, now = i === s.mission && !r && !over;
       return h('li.port' + (r ? (r.ok ? '.ok' : '.bad') : now ? '.now' : ''), null, h('div.disc', { 'aria-hidden': 'true' }, r ? '' : [String(n), svg(MAN)]),
-        h('div.cap' + (r ? '' : '.sab'), null, r ? (r.ok ? 'Safe' : 'Sunk') : `${s.needs[i]} sabotage${s.needs[i] > 1 ? 's' : ''}`, h('span.sr', null, ` Mission ${i + 1}, ${n} players`)));
+        h('div.cap' + (r ? '' : '.sab'), null, r ? (r.ok ? 'Safe' : ['Hit', 'Wrecked', 'Blown up'][s.results.slice(0, i + 1).filter(x => !x.ok).length - 1]) : `${s.needs[i]} sabotage${s.needs[i] > 1 ? 's' : ''}`, h('span.sr', null, ` Mission ${i + 1}, ${n} players`)));
     })), h('div.boat', { style: `left:${10 + at * 20}%`, 'aria-hidden': 'true' }, art('shipmini.webp')),
     over || ['missionResult', 'spyglass'].includes(s.phase) ? null : needLine(),
     h('div.track', null, h('span', null, 'Vote'), [1, 2, 3, 4, 5].map(x => h('span.pip' + (x === 5 ? '.last' : '') + (x === s.attempt ? '.on' : ''), { 'aria-current': x === s.attempt ? 'step' : null }, String(x)))));
@@ -198,8 +208,8 @@ function crew(o = {}) {
   return h('ul.crew' + (o.big ? '.big' : ''), { style: `--rows:${Math.ceil(state.players.length / 2)};--rows3:${Math.ceil(state.players.length / 3)};--rows4:${Math.ceil(state.players.length / 4)}` }, state.players.map((p, i) => {
     const sel = 'sel' in o ? o.sel === p.id : state.team && state.team.includes(p.id) && !['end', 'guess', 'roles'].includes(state.phase);
     const seen = state.me && state.me.sees && o.eyes !== false && peek && state.me.sees.includes(p.id);
-    const cls = (state.voice.some(v => v.id === p.id) ? '.hasmic' : '') + (sel ? '.sel' : '') + (p.online && !p.out ? '' : '.off') + (p.out ? '.gone' : '') + (seen ? '.seen' : '') + (state.phase === 'guess' && p.spy ? '.pir' : ''), can = o.pick && !p.out && (!o.can || o.can(p));
-    const body = [p.id === state.leaderId && !['end', 'guess', 'roles', 'lobby'].includes(state.phase) ? art('wheel.webp', 'Leader') : null, h('span.nm', null, p.name + (isMe(p.id) ? ' (you)' : '')), p.out ? tag('.wait', 'Out', 'out') : o.tag ? o.tag(p, i) : !p.online ? tag('.wait', 'Offline', 'off') : null];
+    const cls = (o.aboard && p.ready ? '.rdy' : '') + (state.voice.some(v => v.id === p.id) ? '.hasmic' : '') + (sel ? '.sel' : '') + (p.online && !p.out ? '' : '.off') + (p.out ? '.gone' : '') + (seen ? '.seen' : '') + (state.phase === 'guess' && p.spy ? '.pir' : ''), can = o.pick && !p.out && (!o.can || o.can(p));
+    const body = [o.aboard && p.ready ? h('span.ck', { role: 'img', 'aria-label': 'Ready' }, '✓') : null, p.id === state.leaderId && !['end', 'guess', 'roles', 'lobby'].includes(state.phase) ? art('wheel.webp', 'Leader') : null, h('span.nm', null, p.name + (isMe(p.id) ? ' (you)' : '')), p.out ? tag('.wait', 'Out', 'out') : o.tag ? o.tag(p, i) : !p.online ? tag('.wait', 'Offline', 'off') : null];
     return h('li', null, can ? h('button.pl' + cls, { type: 'button', 'data-p': p.id, 'aria-pressed': String(!!sel), onclick: () => o.pick(p.id) }, body) : h('div.pl' + cls, { 'data-p': p.id }, body));
   }));
 }
@@ -243,7 +253,7 @@ function sheets() {
     menu: () => [h('h2', null, 'Menu'), state.guests.length ? h('p', null, h('b', null, 'Watching: '), list(state.guests.map(p => p.name)), '. They play in the next game.') : null, btn('Sound and voice', openSound, '.line'), iHost() ? pick('Voice chat', 'voice', [[true, 'On'], [false, 'Off']]) : null, iHost() ? pick('Sound plays on', 'sound', [['all', 'Every phone'], ['one', 'One device']]) : null, btn('How to play', () => { sheet = 'rules'; render(); }, '.line'), btn('Read the story', openStory, '.line'), iHost() && state.phase !== 'lobby' && state.phase !== 'end' ? btn('Stop this game', () => { sheet = 'stop'; render(); }, '.line') : null],
     stop: () => [h('h2', null, 'Stop this game?'), h('p', null, 'Everyone goes back to the lobby and the roles are thrown away.'), btn('Yes, stop the game', () => { sheet = null; tx({ t: 'lobby' }); }, '.line')],
     rules: () => [h('div.seg.tabsw', null, h('div', { role: 'tablist' }, [['play', 'How to play'], ['roles', 'Special roles']].map(([k, t]) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(rulesTab === k), 'aria-pressed': String(rulesTab === k), onclick: () => { rulesTab = k; Sound.fx('flip', .5); redrawSheet(); } }, t)))),
-      rulesTab === 'roles' ? h('ul.folk', null, Object.entries(WHO).map(([k, w]) => h('li' + (w.bad ? '.bad' : ''), null, art(k + '.jpg', ''), h('div', null, h('h3', null, face(k), h('span.side', null, w.bad ? 'Pirate' : 'Crew')), h('p', null, h('b', null, 'Knows: '), w.knows), h('p', null, h('b', null, 'Your job: '), w.job), h('p', null, h('b', null, 'Careful: '), w.care), h('p.muted', null, w.when))))) : h('ol.rules', null, [['Roles', 'Everyone gets a secret card. Pirates know each other. The crew only knows how many there are.'], ['Team', 'The leader picks who sails. Talk it over: who do you trust?'], ['Vote', 'Everyone votes at the same time. A tie is a rejection. If five teams in a row are rejected, the pirates win.'], ['Mission', 'The team plays Help or Sabotage in secret. The crew must play Help. The map shows how many Sabotages the pirates need to sink each ship.'], ['Spyglass', 'If the host turned it on: after rounds 2, 3 and 4, its holder secretly sees if one player is Crew or Pirate. That player holds it next.'], ['Late', 'Friends who join after the start can watch. They play in the next game.'], ['Notify', 'If someone forgets to tap, press Notify. Their phone rings and shows what to do.'], ['Offline', 'If a player loses connection, the others can vote them out so the game goes on. They are back in the next game.'], ['Win', 'Three safe ships and the crew wins. Three sunk ships and the pirates win.'], ['Last strike', 'If the Navigator is on board and the crew wins, the Pirate Captain gets one guess at who it is. A right guess steals the win.']].map(([a, b]) => h('li', null, h('b', null, a + '. '), b)))]
+      rulesTab === 'roles' ? h('ul.folk', null, Object.entries(WHO).map(([k, w]) => h('li' + (w.bad ? '.bad' : ''), null, art(k + '.jpg', ''), h('div', null, h('h3', null, face(k), h('span.side', null, w.bad ? 'Pirate' : 'Crew')), h('p', null, h('b', null, 'Knows: '), w.knows), h('p', null, h('b', null, 'Your job: '), w.job), h('p', null, h('b', null, 'Careful: '), w.care), h('p.muted', null, w.when))))) : h('ol.rules', null, [['Roles', 'Everyone gets a secret card. Pirates know each other. The crew only knows how many there are.'], ['Team', 'The leader picks who sails. Talk it over: who do you trust?'], ['Vote', 'Everyone votes at the same time. A tie is a rejection. If five teams in a row are rejected, the pirates win.'], ['Mission', 'The team plays Help or Sabotage in secret. The crew must play Help. The map shows how many Sabotages the pirates need. The first failure damages the ship, the second nearly breaks her, and the third blows her up.'], ['Spyglass', 'If the host turned it on: after rounds 2, 3 and 4, its holder secretly sees if one player is Crew or Pirate. That player holds it next.'], ['Late', 'Friends who join after the start can watch. They play in the next game.'], ['Notify', 'If someone forgets to tap, press Notify. Their phone rings and shows what to do.'], ['Offline', 'If a player loses connection, the others can vote them out so the game goes on. They are back in the next game.'], ['Win', 'Three safe missions and the crew wins. Three failed missions and the pirates win.'], ['Time', 'Rounds 1 and 2: 5 minutes for each step. Rounds 3 and 4: 3 minutes. Round 5: only 1 minute. The host can choose another time.'], ['Last strike', 'If the Navigator is on board and the crew wins, the Pirate Captain gets one guess at who it is. A right guess steals the win.']].map(([a, b]) => h('li', null, h('b', null, a + '. '), b)))]
   }[sheet]();
   return h('div.sheet', { 'data-kind': sheet, onclick: e => { if (e.target === e.currentTarget) close(); } }, h('div.panel', { role: 'dialog', 'aria-modal': 'true' }, h('div.pbody', null, body), btn(sheet === 'stop' ? 'Keep playing' : 'Close', close)));
 }
@@ -305,17 +315,17 @@ function planCard(p, n) {
     p.off.length ? h('p.muted', null, p.off.includes('smuggler') && !p.on.includes('lookout') ? 'The Smuggler needs the Lookout.' : `${list(p.off.map(face))} will join when there are more players.`) : null);
 }
 function lobby() {
-  const s = state, n = s.players.length, left = s.min - n;
+  const s = state, n = s.players.length, left = s.min - n, slow = s.players.filter(p => p.ready === false).length, mine = s.me && s.players.find(p => p.id === s.me.id);
   return [bar(), h('main.lobby', null,
     h('div.invite', null, h('img.qr', { src: '/qr.svg?c=' + s.code, alt: 'QR code to join this room' }), h('div', null, h('p.muted', null, 'Room code'), h('div.bigcode', null, s.code), h('p', null, 'Scan, or type the code.'), navigator.share ? link('Share link', () => navigator.share({ title: 'Five Ports', url: `${location.origin}/?room=${s.code}` }).catch(() => {})) : link('Copy link', () => navigator.clipboard ? navigator.clipboard.writeText(`${location.origin}/?room=${s.code}`).then(() => toast('Link copied.'), () => toast(`${location.origin}/?room=${s.code}`)) : toast(`${location.origin}/?room=${s.code}`)))),
     h('div.rowhead', null, h('h2', null, `On board (${n} of ${s.max})`), h('span.muted', null, 'Join in seat order')),
-    crew({ tag: p => p.id === s.hostId ? h('span.tag2.done', null, 'Host') : iHost() ? link('Remove', () => tx({ t: 'kick', id: p.id }), { 'aria-label': 'Remove ' + p.name }) : !p.online ? h('span.tag2.wait', null, 'Offline') : null }),
+    crew({ aboard: true, tag: p => p.id === s.hostId ? h('span.tag2.done', null, 'Host') : iHost() ? link('Remove', () => tx({ t: 'kick', id: p.id }), { 'aria-label': 'Remove ' + p.name }) : !p.online ? h('span.tag2.wait', null, 'Offline') : p.ready === false ? h('span.tag2.wait', null, 'Not yet') : null }),
     canTalk() ? h('button.talkrow' + (Voice.on ? '.live' : ''), { type: 'button', 'aria-pressed': String(Voice.on), onclick: flipMic }, svg(Voice.on ? MIC : NOMIC), h('span', null, h('b', null, Voice.on ? 'Your mic is on' : 'Turn on my mic'), Voice.on ? 'Tap to turn it off.' : 'Talk to the whole room while you play.')) : null,
     planCard(s.plan, n),
     iHost() ? [h('fieldset.modes', null, h('legend', null, 'Game mode'), Object.entries(ROLES).map(([k, r]) => h('button', { type: 'button', 'aria-pressed': String(s.opts.roles === k), onclick: () => tx({ t: 'set', k: 'roles', v: k }) }, h('b', null, r[0]), h('span', null, r[1])))),
       s.opts.roles === 'custom' ? h('div.sws', null, h('p.muted', null, 'The Navigator and the Pirate Captain are always in.'), ['lookout', 'smuggler', 'forger', 'stowaway'].map(k => flick(k, face(k), WHO[k].line))) : null,
-      h('div.sws', null, flick('glass', 'Spyglass', 'After rounds 2, 3 and 4, one player secretly checks if someone is Crew or Pirate. Best with 7 or more.')), pick('Time for each step', 'minutes', [1, 2, 3, 5].map(m => [m, m + ' min'])), pick('Voice chat', 'voice', [[true, 'On'], [false, 'Off']]), pick('Sound plays on', 'sound', [['all', 'Every phone'], ['one', 'One device']])] : h('p.muted.hint', null, `${ROLES[s.opts.roles][0]} mode, ${s.opts.minutes} minutes for each step. ${ROLES[s.opts.roles][1]}`)),
-  h('footer.dock', null, iHost() ? btn(left > 0 ? `Need ${left} more player${left > 1 ? 's' : ''}` : 'Start the voyage', () => tx({ t: 'start' }), '', left > 0) : nudgeBar() || h('p.center', null, `Waiting for ${P(s.hostId).name} to start.`),
+      h('div.sws', null, flick('glass', 'Spyglass', 'After rounds 2, 3 and 4, one player secretly checks if someone is Crew or Pirate. Best with 7 or more.')), pick('Time for each step', 'minutes', [[0, 'Thrill'], ...[1, 3, 5].map(m => [m, m + ' min'])]), s.opts.minutes ? null : h('p.muted.hint', null, 'Thrill: rounds 1 and 2 have 5 minutes, rounds 3 and 4 have 3 minutes, and round 5 has only 1 minute.'), pick('Voice chat', 'voice', [[true, 'On'], [false, 'Off']]), pick('Sound plays on', 'sound', [['all', 'Every phone'], ['one', 'One device']])] : h('p.muted.hint', null, `${ROLES[s.opts.roles][0]} mode, ${s.opts.minutes ? s.opts.minutes + (s.opts.minutes > 1 ? ' minutes' : ' minute') + ' for each step.' : 'less time every round: 5, 5, 3, 3, then 1 minute.'} ${ROLES[s.opts.roles][1]}`)),
+  h('footer.dock', null, iHost() ? [slow && left <= 0 ? nudgeBar() : null, btn(left > 0 ? `Need ${left} more player${left > 1 ? 's' : ''}` : slow ? `${n - slow} of ${n} are ready` : 'Start the voyage', () => tx({ t: 'start' }), '', left > 0 || slow > 0)] : mine && mine.ready === false ? btn('I\'m ready', () => { Sound.fx('stamp', .8); buzz(40); tx({ t: 'aboard', on: true }); }, '.go') : mine && mine.ready ? [nudgeBar() || h('p.center', null, left > 0 ? `You are ready. Waiting for ${left} more player${left > 1 ? 's' : ''}.` : 'You are ready.'), link('I\'m not ready', () => tx({ t: 'aboard', on: false }), { class: 'textbtn unready' })] : h('p.center', null, `Waiting for ${P(s.hostId).name} to start.`),
     h('div.tabs', null, link('How to play', () => { sheet = 'rules'; render(); }), link('Read the story', openStory), link('Leave room', () => tx({ t: 'leave' }))))];
 }
 function action() { // [what fills the screen, the main button]
@@ -334,7 +344,7 @@ function action() { // [what fills the screen, the main button]
       if (!on || s.done.includes(me.id)) return [[h('h2', null, on ? 'Card played' : 'The ship is loading'), h('p.muted', null, `${s.done.length} of ${s.team.length} cards are in.`), crew({ tag: doneTag('Played', s.team) })], left('card', s.team.length - s.done.length)];
       const good = choice('ship.jpg', 'Help', 0, () => { Sound.fx('flip', .8); tx({ t: 'play', success: true }); }), bad = choice('wreck.jpg', 'Sabotage', 1, () => { if (!me.spy) return toast('You are crew. You must play Help.'); Sound.fx('flip', .8); tx({ t: 'play', success: false }); });
       return [[h('h2', null, 'Play your card in secret'), h('p.muted', null, 'Shield your phone. Nobody will know which was yours.'), h('div.choices', null, h('div.pair', null, good, bad))], waitLine(`${s.done.length} of ${s.team.length} cards are in`)]; }
-    case 'missionResult': { const r = s.results[s.results.length - 1]; return [[h('div.result', null, art(r.ok ? 'ship.jpg' : 'wreck.jpg'), h('div', null, h('h2', null, r.ok ? 'Safe landing' : 'The ship went down'), h('p', null, tally(r, s.needs[s.results.length - 1])), h('p.muted', null, 'On board: ' + list(r.team.map(i => P(i).name)))))], canGo() ? btn('Continue', () => tx({ t: 'next' })) : waiting()]; }
+    case 'missionResult': { const r = s.results[s.results.length - 1], f = fate(s); return [[h('div.result', null, art(r.ok ? 'ship.jpg' : 'wreck.jpg'), h('div', null, h('h2', null, f[0]), h('p', null, f[1]), h('p', null, tally(r, s.needs[s.results.length - 1])), h('p.muted', null, 'On board: ' + list(r.team.map(i => P(i).name)))))], canGo() ? btn('Continue', () => tx({ t: 'next' })) : waiting()]; }
     case 'spyglass': { const who = P(s.holder).name, mine = isMe(s.holder), last = s.looks[s.looks.length - 1];
       if (mine && s.looked) { const r = me.looks[me.looks.length - 1], n = P(r.id).name; return [[h('h2.center', null, 'What you saw'), h('p.center.muted', null, 'Shield your phone, then press and hold.'), glassCard(n, r.spy), h('p.center', null, `${n} gets the Spyglass next. You can tell the truth, or lie.`)], btn('Hand it over', () => tx({ t: 'handover' }))]; }
       if (mine) return [[h('h2', null, 'You have the Spyglass'), h('p.muted', null, 'Choose one player. Only you will see if they are Crew or Pirate.'), crew({ sel: guessId, pick: id => { guessId = id; render(); }, can: p => s.canLook.includes(p.id), tag: p => !s.canLook.includes(p.id) && !isMe(p.id) ? tag('.wait', 'Held it', '–') : null })], btn(guessId ? `Look at ${P(guessId).name}` : 'Choose a player', () => { tx({ t: 'look', id: guessId }); guessId = null; }, '', !guessId)];
@@ -358,7 +368,7 @@ const endCrew = () => h('ul.ends', null, state.players.map((p, i) => h('li' + (p
 const BELL = 'M6 16.500V11a6 6 0 0 1 12 0v5.500l1.800 2H4.200zM10 21h4M12 3v2';
 const myTurn = () => !!(state && state.me && state.waiting.includes(state.me.id));
 const TODO = {
-  lobby: () => 'Tap “Start the voyage”.', roles: () => 'Look at your role, then tap “I\'ve seen my role”.', pick: () => 'Pick your team, then tap “Ask for a vote”.', vote: () => 'Tap Approve or Reject.',
+  lobby: () => iHost() ? 'Tap “Start the voyage”.' : 'Tap “I\'m ready”.', roles: () => 'Look at your role, then tap “I\'ve seen my role”.', pick: () => 'Pick your team, then tap “Ask for a vote”.', vote: () => 'Tap Approve or Reject.',
   voteResult: () => state.last.passed ? 'Tap “Set sail”.' : 'Tap “Continue”.', mission: () => 'Play your card in secret.', missionResult: () => 'Tap “Continue”.', spyglass: () => state.looked ? 'Tap “Hand it over”.' : 'Choose a player to check.', guess: () => 'Choose who you think is the Navigator.', end: () => 'Tap “Play again”.'
 };
 const $ring = $('ring'); let nudgedAt = -1e9, dueKey = '', dueAt = 0, reminded = 0;
@@ -399,7 +409,7 @@ function tv() {
     vote: () => ['Send this team?', T(), crew({ big: 1, tag: doneTag('Voted') })],
     voteResult: () => [s.last.passed ? 'Team approved' : 'Team rejected', `${s.last.yes} approve, ${s.last.no} reject`, crew({ big: 1, tag: voteTag })],
     mission: () => ['The ship is loading', `${s.done.length} of ${s.team.length} cards are in.`, crew({ big: 1, tag: doneTag('Played', s.team) })],
-    missionResult: () => [r.ok ? 'Safe landing' : 'The ship went down', tally(r, s.needs[s.results.length - 1]), crew({ big: 1 })],
+    missionResult: () => [fate(s)[0], `${tally(r, s.needs[s.results.length - 1])}. ${fate(s)[1]}`, crew({ big: 1 })],
     spyglass: () => { const w = P(s.holder).name, l = s.looks[s.looks.length - 1]; return [`${w} has the Spyglass`, s.looked ? `${w} looked at ${P(l.id).name}. The truth, or a lie?` : 'One player will be checked in secret.', crew({ big: 1, sel: s.looked ? l.id : null })]; },
     guess: () => ['The Pirate Captain strikes', `${P(s.strikerId).name} is hunting the Navigator.`, crew({ big: 1, tag: p => p.spy ? tag('.no', p.id === s.strikerId ? 'Captain' : 'Pirate', p.id === s.strikerId ? '★' : '') : null })],
     end: () => [s.winner === 'loyal' ? 'The crew wins' : 'The pirates win', s.why, endCrew()]
@@ -424,7 +434,7 @@ function render() {
 }
 function scenery() { // the living sea behind the home, lobby and final screens
   if (cine || story) return; const p = !state || state.phase === 'lobby' ? 'calm' : state.phase === 'end' ? (state.winner === 'loyal' ? 'loyal' : 'spies') : null;
-  $sea.classList.toggle('show', !!p); if (p) Sea.ambient(p); else Sea.stop();
+  $sea.classList.toggle('show', !!p); if (p) Sea.ambient(p, state && state.results ? state.results.filter(x => !x.ok).length : 0); else Sea.stop();
 }
 function netNote() { const old = document.querySelector('.net'); if (old) old.remove(); if (!online && (state || tries > 1)) $app.append(h('div.net', { role: 'status' }, 'Connection lost. Reconnecting.')); }
 async function keepAwake() { try { if (state && !wake && navigator.wakeLock && !document.hidden) { wake = await navigator.wakeLock.request('screen'); wake.addEventListener('release', () => { wake = null; }); } } catch { wake = null; } }

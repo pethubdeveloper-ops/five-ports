@@ -15,11 +15,13 @@ async function serve(port, env, body) {
   const srv = W ? spawn(W, ['dev', '--port', port, '--ip', '127.0.0.1', '--persist-to', `/tmp/fp-${port}-${Date.now()}`, '--var', 'MSG_BUDGET:1000000', ...Object.entries(env).flatMap(([k, v]) => ['--var', `${k}:${v}`])], { cwd: path.join(__dirname, '..'), stdio: 'ignore', detached: true }) : spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, PORT: port, MSG_BUDGET: 1e6, ...env }, stdio: ['ignore', 'ignore', 'inherit'] });
   try { await sleep(W ? 12000 : 700); await body(); } finally { if (W) process.kill(-srv.pid); else srv.kill(); }
 }
+const aboard = async cs => { cs.slice(1).forEach(c => c.tx({ t: 'aboard', on: true })); await until(() => cs[0].s.players.every(p => p.ready), 'all ready'); };
 async function crew(n, roles) {
   const cs = []; for (let i = 0; i < n; i++) { const c = new C(); await c.open(); cs.push(c); }
   cs[0].tx({ t: 'create', name: 'P0' }); await until(() => cs[0].s, 'create'); const code = cs[0].s.code;
   for (let i = 1; i < n; i++) { cs[i].tx({ t: 'join', code: code.toLowerCase(), name: 'P' + i }); await until(() => cs[i].s, 'join'); }
   const tv = new C(); await tv.open(); tv.tx({ t: 'watch', code }); await until(() => tv.s, 'watch');
+  cs[0].tx({ t: 'start' }); await until(() => cs[0].oops.length, 'nobody is ready yet'); cs[0].oops.length = 0; await aboard(cs);
   cs[1].tx({ t: 'set', k: 'roles', v: 'simple' }); await until(() => cs[1].oops.length, 'only the host changes options');
   cs[0].tx({ t: 'set', k: 'roles', v: roles }); await until(() => tv.s.opts.roles === roles, 'options');
   return { cs, tv, code };
@@ -45,7 +47,7 @@ const outs = (() => {
   const { Game, MODES } = require('../game'); let kicked = 0; const seen = {}, ends = {};
   for (let k = 0; k < 6000; k++) {
     const g = new Game('TEST'), n = 5 + k % 16; for (let i = 0; i < n; i++) g.addPlayer('P' + i);
-    g.opts.roles = Object.keys(MODES)[k % 4]; g.opts.glass = k % 3 === 0; g.start(g.hostId); const off = new Set(), on = id => !off.has(id), pick = a => a[rnd(a.length)]; let guard = 0;
+    g.opts.roles = Object.keys(MODES)[k % 4]; g.opts.glass = k % 3 === 0; assert.throws(() => g.start(g.hostId), /not ready/); g.players.forEach(p => g.aboard(p.id, true)); g.start(g.hostId); const off = new Set(), on = id => !off.has(id), pick = a => a[rnd(a.length)]; let guard = 0;
     while (g.phase !== 'end' && ++guard < 3000) {
       if (Math.random() < .06 && off.size < n - 2) off.add(pick(g.players).id); if (Math.random() < .02) off.clear(); g.checkKicks(on);
       const here = g.live.filter(p => on(p.id)), gone = g.live.filter(p => !on(p.id)), phase = g.phase;
@@ -100,6 +102,7 @@ const outs = (() => {
     }
   });
   // nobody touches anything: the clocks must carry the game to an end by themselves (5 minutes pass in 0.3 s)
+  { const { Game } = require('../game.js'); const g = new Game('TIME'); for (let i = 0; i < 5; i++) g.addPlayer('T' + i); g.players.forEach(p => g.aboard(p.id, true)); g.start(g.hostId); assert.deepEqual([0, 1, 2, 3, 4].map(m => { g.mission = m; g.go('vote'); return g.total; }), [300, 300, 180, 180, 60]); g.go('missionResult'); assert.equal(g.total, 40); g.opts.minutes = 3; g.go('pick'); assert.equal(g.total, 180); }
   let idle = 0;
   await serve(5098, { CLOCK_SPEED: .001 }, async () => {
     for (const n of [5, 12, 20]) for (const roles of ['simple', 'shadows']) {
@@ -126,7 +129,7 @@ const outs = (() => {
     cs.slice(0, 4).forEach(c => c.tx({ t: 'ready' })); await until(() => cs[0].s.waiting.length === 1, 'one left'); cs.forEach(c => { c.bell = []; }); late.tx({ t: 'nudge' }); await until(() => cs[4].bell.length === 1, 'rings the right phone'); assert.equal(cs[4].bell[0].from, 'Late'); assert(cs.slice(0, 4).every(c => !c.bell.length)); const k = late.oops.length; late.tx({ t: 'nudge' }); await until(() => late.oops.length > k, 'no spamming');
     cs[4].tx({ t: 'ready' }); await until(() => cs[0].s.phase === 'pick', 'pick'); assert.deepEqual(cs[0].s.waiting, [cs[0].s.leaderId]); assert(late.raw.every(s => !('spy' in (s.me || {})) && !('face' in (s.me || {}))), 'spectators know no secrets');
     const seat = late.seat; late.ws.close(); await until(() => !cs[0].s.guests[0].online, 'spectator offline'); assert.equal(cs[0].s.away.length, 0); await late.open(); late.s = null; late.tx({ t: 'resume', code: seat.code, token: seat.token }); await until(() => late.s && late.s.me.guest, 'spectator back');
-    const two = await join('Two'); two.tx({ t: 'leave' }); await until(() => cs[0].s.guests.length === 1, 'spectators may leave'); cs[0].tx({ t: 'lobby' }); await until(() => late.s.phase === 'lobby', 'lobby'); assert.equal(late.s.players.length, 6); assert(!late.s.me.guest); cs[0].tx({ t: 'start' }); await until(() => late.s.phase === 'roles' && late.s.me.face, 'the late friend plays now'); [...cs, late, twin, two].forEach(c => c.ws.close());
+    const two = await join('Two'); two.tx({ t: 'leave' }); await until(() => cs[0].s.guests.length === 1, 'spectators may leave'); cs[0].tx({ t: 'lobby' }); await until(() => late.s.phase === 'lobby', 'lobby'); assert.equal(late.s.players.length, 6); assert(!late.s.me.guest); assert(late.s.waiting.includes(late.s.me.id)); await aboard([...cs, late]); cs[0].tx({ t: 'start' }); await until(() => late.s.phase === 'roles' && late.s.me.face, 'the late friend plays now'); [...cs, late, twin, two].forEach(c => c.ws.close());
   });
   // voice: only players in the same room hear it, only while the mic is on, and floods are dropped
   await serve(5097, {}, async () => {

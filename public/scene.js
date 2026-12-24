@@ -5,7 +5,7 @@ const Sea = (() => {
   const VERT = 'attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}';
   const FRAG = `
 precision highp float;
-uniform vec2 uR,uCam; uniform float uT,uStorm,uWarm,uFlash,uLens,uHz,uWL,uSplit,uBurn,uPort,uDim,uSun,uNight,uLit;
+uniform vec2 uR,uCam; uniform float uT,uStorm,uWarm,uFlash,uLens,uHz,uWL,uSplit,uBurn,uPort,uDim,uSun,uNight,uLit,uHurt;
 uniform vec4 uA,uB; uniform sampler2D uTex;
 const float ASP=.853;
 vec3 NT(){return mix(vec3(1.),vec3(.17,.25,.46),uNight);}
@@ -50,9 +50,20 @@ vec3 water(vec2 p){
   return c*NT();
 }
 vec2 toShip(vec2 p,vec4 P,vec2 piv){vec2 q=(p-P.xy)/P.w-piv; float c=cos(P.z),s=sin(P.z); q=vec2(c*q.x+s*q.y,-s*q.x+c*q.y)+piv; return vec2(q.x/ASP+.5,q.y+.10);}
+float sh_(vec2 u,vec2 c,float r){return length((u-c)*vec2(ASP,1.))/max(r,.0001);}
+vec4 wound(vec4 t,vec2 u,float wet){ // cannon holes, torn sails and a lost mast; they stay with the ship from mission to mission
+  float a=clamp(uHurt,0.,1.), b=clamp(uHurt-1.,0.,1.), j=(n2(u*34.)-.5)*.75+(n2(u*90.)-.5)*.3;
+  float m=min(min(sh_(u,vec2(.35,.55),.050*a),sh_(u,vec2(.565,.76),.034*a)),sh_(u,vec2(.53,.34),.042*a));
+  if(b>0.){ m=min(m,min(min(sh_(u,vec2(.56,.56),.080*b),sh_(u,vec2(.31,.74),.050*b)),min(sh_(u,vec2(.20,.48),.055*b),sh_(u,vec2(.44,.47),.040*b)))); m=min(m,min(sh_(u,vec2(.74,.45),.055*b),min(sh_(u,vec2(.62,.31),.050*b),sh_(u,vec2(.36,.62),.035*b))));
+    float e=.455+(u.y-.70)*.23, y0=.705+.030*(n2(vec2(u.x*40.,2.))-.5)+.05*abs(u.x-.58); float mc=step(e,u.x)*step(u.x,.735)*smoothstep(y0-.003,y0+.003,u.y)*b; t*=1.-mc; float rm=step(e,u.x)*step(u.x,.735)*smoothstep(y0-.035,y0,u.y); t.rgb=mix(t.rgb,vec3(.05,.03,.02)*t.a,rm*.8); }
+  float d=m+j, cut=smoothstep(.94,1.02,d), scorch=smoothstep(1.75,1.0,d); t.rgb=mix(t.rgb,t.rgb*vec3(.22,.15,.11),scorch*.9); t.rgb+=vec3(1.,.40,.08)*t.a*smoothstep(1.16,1.02,d)*smoothstep(.4,.8,n2(u*46.+uT*1.7))*(.25*a+.9*b)*(1.-wet); t*=cut;
+  float h=sh_(u,vec2(.335,.137),.026*a); if(b>0.) h=min(h,min(sh_(u,vec2(.565,.145),.036*b),sh_(u,vec2(.45,.128),.022*b))); h+=j*.9; float in_=smoothstep(1.05,.90,h);
+  t.rgb=mix(t.rgb,t.rgb*.3,smoothstep(2.1,1.,h)*.85); t.rgb=mix(t.rgb,(vec3(.030,.015,.010)+vec3(.95,.30,.05)*(.25+.75*b)*smoothstep(.45,.85,n2(u*60.+vec2(uT*1.1,-uT*2.)))*(1.-wet))*t.a,in_);
+  t.rgb*=1.-(.10*a+.20*b)*smoothstep(.35,.7,n2(u*7.+2.)); return t;
+}
 vec4 half_(vec2 u,float side,float wet){
   if(u.x<0.||u.x>1.||u.y<0.||u.y>1.) return vec4(0.);
-  vec4 t=texture2D(uTex,vec2(u.x,1.-u.y));
+  vec4 t=texture2D(uTex,vec2(u.x,1.-u.y)); if(uHurt>0.) t=wound(t,u,wet);
   float j=.50+.06*(abs(fract(u.y*7.)-.5)*2.-.5)+.035*(n2(u*26.)-.5); float s=(side<.5?j-u.x:u.x-j); 
   float cut=mix(1.,smoothstep(-.004,.004,s),uSplit); t*=cut; float ed=uSplit*smoothstep(.055,.0,s)*step(0.,s)*step(u.y,.42)*t.a; t.rgb=mix(t.rgb,vec3(.05,.025,.015)*t.a,ed*.85); t.rgb+=vec3(1.,.36,.06)*ed*smoothstep(.45,.75,n2(u*40.+uT*2.))*(1.-wet);
   float b=.62*n2(u*vec2(6.,7.)+4.)+.38*n2(u*vec2(19.,21.)); float k=uBurn*smoothstep(.14,.36,u.y); float hole=smoothstep(k-.01,k+.015,b), rim=smoothstep(k+.11,k+.0,b)*hole*step(.02,k);
@@ -95,7 +106,7 @@ void main(){
   const R = (a = 1, b) => b === undefined ? Math.random() * a : a + Math.random() * (b - a);
 
   let host, glc, fxc, gl, g, U = {}, ready = false, dead = false, running = false, raf = 0, last = 0, T = 0, W = 1, H = 1, A = 1, q = matchMedia('(pointer: coarse)').matches ? .52 : .72, slow = 0, fps30 = false;
-  let mode = 'calm', t0 = 0, plan = null, parts = [], bolts = [], shake = 0, fired = {}, sfx = () => {};
+  let scars = 0, mode = 'calm', t0 = 0, plan = null, parts = [], bolts = [], shake = 0, fired = {}, sfx = () => {};
   const v = {}; const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const sprites = {}, STREAK = { gold: '#ffd66e', rose: '#ff8a78', blue: '#9cc9ff', hot: '#ffb45a', fire: '#ff8a2a', white: '#fff' };
   function glow(r, gg, b, soft = 1) { const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d'), k = x.createRadialGradient(32, 32, 0, 32, 32, 32); k.addColorStop(0, `rgba(${r},${gg},${b},1)`); k.addColorStop(.35 * soft, `rgba(${r},${gg},${b},.55)`); k.addColorStop(1, `rgba(${r},${gg},${b},0)`); x.fillStyle = k; x.fillRect(0, 0, 64, 64); return c; }
@@ -109,7 +120,7 @@ void main(){
     try {
       const pr = gl.createProgram(); gl.attachShader(pr, sh(gl.VERTEX_SHADER, VERT)); gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, FRAG)); gl.linkProgram(pr); if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(pr)); gl.useProgram(pr);
       const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW); const l = gl.getAttribLocation(pr, 'a'); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, 2, gl.FLOAT, false, 0, 0);
-      for (const n of ['uR', 'uCam', 'uT', 'uStorm', 'uWarm', 'uFlash', 'uLens', 'uHz', 'uWL', 'uSplit', 'uBurn', 'uPort', 'uDim', 'uSun', 'uNight', 'uLit', 'uA', 'uB', 'uTex']) U[n] = gl.getUniformLocation(pr, n);
+      for (const n of ['uR', 'uCam', 'uT', 'uStorm', 'uWarm', 'uFlash', 'uLens', 'uHz', 'uWL', 'uSplit', 'uBurn', 'uPort', 'uDim', 'uSun', 'uNight', 'uLit', 'uHurt', 'uA', 'uB', 'uTex']) U[n] = gl.getUniformLocation(pr, n);
     } catch (e) { console.warn('Sea painting is off:', e.message); fail(); return; }
     glc.addEventListener('webglcontextlost', e => { e.preventDefault(); fail(); });
     const im = new Image(); im.onload = () => { if (dead) return; pics.ship = im; const tx = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tx); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, im); for (const [a, b] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, a, b); ready = true; host.classList.add('on'); }; im.src = 'art/shipcut.webp';
@@ -130,15 +141,15 @@ void main(){
   const once = (k, t, at, f) => { if (t >= at && !fired[k]) { fired[k] = 1; f(); } };
 
   function base(t) {
-    const S = Math.min(A < 1 ? 1.06 * A : .70, .70); v.S = S; v.hz = A < 1 ? -.035 : -.06; v.wl = A < 1 ? -.13 : -.19; v.cx = v.cy = 0; v.lens = -9; v.split = 0; v.burn = 0; v.port = 0; v.dim = 0; v.night = 0; v.lit = 1; v.sun = A < 1 ? -.13 : -.42;
+    const S = Math.min(A < 1 ? 1.06 * A : .70, .70); v.S = S; v.hz = A < 1 ? -.035 : -.06; v.wl = A < 1 ? -.13 : -.19; v.cx = v.cy = 0; v.lens = -9; v.split = 0; v.burn = 0; v.port = 0; v.dim = 0; v.hurt = 0; v.night = 0; v.lit = 1; v.sun = A < 1 ? -.13 : -.42;
     const am = lerp(.018, .085, v.storm); v.bob = Math.sin(t * 1.05) * lerp(.006, .02, v.storm); v.roll = Math.sin(t * .83 + 1) * am + Math.sin(t * 1.9) * am * .25;
   }
-  const pose = (x, y = 0, a = 0) => [x, v.wl + v.bob + y, v.roll + a, v.S];
+  const pose = (x, y = 0, a = 0) => [x, v.wl + v.bob + y - (v.hurt || 0) * .017 * v.S, v.roll + a - (v.hurt || 0) * .045, v.S]; // a wounded ship lies lower and leans
 
   function step(t, dt) { // t = seconds in this scene
     v.flash = Math.max(0, (v.flash || 0) - dt * 4.2) ; shake = Math.max(0, shake - dt * 1.6);
     if (mode === 'calm') { v.storm = 0; v.warm = .25; base(T); v.A = v.B = pose(A < 1 ? .03 : .22 * Math.sin(T * .05)); if (R() < dt * .12) gulls(); wake(dt, .5); }
-    else if (mode === 'loyal') { v.storm = 0; v.warm = 1; base(T); v.port = 1; v.A = v.B = pose(A < 1 ? -.02 : -.1); wake(dt, .4); if (R() < dt * 1.1) { firework(R(-.42, .42) * A, R(.14, .42), ['gold', 'rose', 'blue', 'gold'][R(4) | 0]); if (R() < .5) sfx('cannon', .25); } }
+    else if (mode === 'loyal') { v.storm = 0; v.warm = 1; base(T); v.port = 1; v.hurt = scars; v.A = v.B = pose(A < 1 ? -.02 : -.1); wake(dt, .4); limp(dt); if (R() < dt * 1.1) { firework(R(-.42, .42) * A, R(.14, .42), ['gold', 'rose', 'blue', 'gold'][R(4) | 0]); if (R() < .5) sfx('cannon', .25); } }
     else if (mode === 'spies') { v.storm = 1; v.warm = 0; base(T); v.split = 1; v.burn = .42 + .05 * Math.sin(T * .4); v.A = pose(-.05 * v.S, -.13 * v.S, -.34); v.B = pose(.07 * v.S, -.17 * v.S, .42); fireOn(dt, 26); if (R() < dt * .22) { bolt(R(-.4, .4) * A, .6, v.hz + .05); sfx('thunder', .4); } }
     else if (mode === 'tale') tale(t, dt);
     else act(t, dt, plan);
@@ -148,6 +159,15 @@ void main(){
   }
   function gulls() { const s = R() < .5 ? -1 : 1, y = R(.2, .4), n = 2 + R(3) | 0; for (let i = 0; i < n; i++) add({ k: 'gull', add: 0, x: -s * (A / 2 + .05 + i * .05), y: y + R(-.04, .04), vx: s * R(.10, .15), vy: R(-.005, .012), r: R(.010, .017), l: 16, ph: R(6) }); }
   function wake(dt, k) { if (R() < dt * 48 * k) { const [x] = pt(1, .84, .1); add({ k: 'mist', add: 0, x: x + R(-.02, .02), y: v.wl + .004, vx: R(-.02, .10), vy: R(.03, .16) * (1 + v.storm), g: .7, r: R(.0015, .0045), gr: .012, l: R(.4, .8), a: .42 }); } }
+  function limp(dt) { // smoke, and later fire, from the holes in her side
+    const h = v.hurt || 0; if (h < .5) return; const spots = h > 1.5 ? [[0, .335, .15], [1, .565, .16], [1, .57, .56], [0, .31, .72], [1, .58, .70]] : [[0, .335, .15]];
+    for (let i = 0; i < dt * (h > 1.5 ? 34 : 11) + R() - .5; i++) { const [sd, a, b] = spots[R(spots.length) | 0], [x, y] = pt(sd, a + R(-.02, .02), b); add({ k: 'smoke', add: 0, x, y, vx: R(-.07, -.01), vy: R(.08, .2), r: R(.010, .022), gr: .032, l: R(1.2, 2.4), a: h > 1.5 ? .22 : .17 }); if (h > 1.5 && R() < .8) add({ x, y, vx: R(-.02, .02), vy: R(.08, .2), r: R(.009, .022), gr: -.010, l: R(.3, .7), a: .6 }); if (R() < .25) add({ k: 'hot', x, y, vx: R(-.1, .1), vy: R(.1, .35), g: -.03, r: R(.002, .005), l: R(.5, 1.3), tw: 1 }); }
+  }
+  function blast(x, y, p) { // one explosion; p = strength, 1 is a barrel of powder
+    const q = Math.sqrt(p); shake = Math.max(shake, .8 * p); v.flash = Math.max(v.flash, plan && plan.before === 2 ? .30 : .35 + .35 * p);
+    burst(x, y, 34 * q | 0, { s0: .04, s1: .55 * q, d: 3.2, r: .030 * q, gr: -.02, l: .7, wy: .10, a: .8 }); burst(x, y, 7, { k: 'hot', s1: .16 * q, d: 3, r: .045 * q, l: .36, a: .75 }); burst(x, y, 46 * q | 0, { k: 'hot', st: 1, s0: .15, s1: .95 * q, d: 1.2, g: .5, r: .0032, l: 1.3 }); burst(x, y + .03, 12 * q | 0, { k: 'smoke', add: 0, s1: .20 * q, d: 1.3, r: .028 * q, gr: .045, l: 1.9, wy: .16, a: .32 });
+    for (let i = 0; i < 20 * q; i++) add({ k: 'plank', add: 0, x: x + R(-.03, .03), y: y + R(-.02, .04), vx: R(-.5, .5) * q, vy: R(.2, .85) * q, g: 1.15, r: R(.006, .022), l: 3.2, rot: R(6), vr: R(-12, 12), c: ['#2a170c', '#5a361c', '#7d5230', '#d9c79f'][R(4) | 0] });
+  }
   function fireOn(dt, rate) { for (let i = 0; i < rate * dt + R(); i++) { const s = R() < .5 ? 0 : 1, [x, y] = pt(s, s ? R(.52, .80) : R(.18, .5), R(.14, .62)); if (y < v.wl + .01) continue; const h = R() < .62; add(h ? { x, y, vx: R(-.03, .03), vy: R(.10, .26), r: R(.010, .026), gr: -.010, l: R(.35, .8), a: .62 } : { k: 'smoke', add: 0, x, y: y + .03, vx: R(-.02, .06), vy: R(.12, .24), r: R(.014, .03), gr: .035, l: R(1.0, 2.0), a: .20 }); if (R() < .5) add({ k: 'hot', x, y, vx: R(-.12, .12), vy: R(.2, .5), g: -.05, r: R(.003, .006), l: R(.6, 1.6), tw: 1 }); } }
 
   /* ---------- the story film: every scene paints its sea here and its people in props() ---------- */
@@ -213,26 +233,40 @@ void main(){
   }
 
   function act(t, dt, plan) { // one mission: the crossing, then the outcome
-    const TO = plan.out, u = t - TO, win = plan.ok; const go = plan.here ? 1 : out(t / (TO + .3));
-    v.warm = 0; v.storm = u < 0 ? lerp(.40, .66, ss(0, TO, t)) : win ? lerp(.66, 0, ss(0, 1.7, u)) : lerp(.66, 1, ss(0, .5, u)); if (win) v.warm = ss(.2, 2.2, u);
-    base(T); const x0 = -A / 2 - .5 * v.S; let x = lerp(x0, 0, go) + (win && u > 0 ? .035 * u * Math.min(A, 1) : 0);
-    if (u < 0) { v.A = v.B = pose(x, 0, .02); wake(dt, 1.3); if (R() < dt * .5) { v.flash = .5; sfx('thunder', .3); } once('creak', t, .5, () => sfx('creak', .5)); once('sea', t, 0, () => sfx('swoosh', .4)); v.cy = -.02; return; }
+    const bad = plan.ok ? 0 : plan.here ? 3 : (plan.before || 0) + 1, pre = bad === 3 && !plan.here ? 1.5 : 0, TO = plan.out + pre, u = t - TO, win = plan.ok; const go = plan.here ? 1 : out(t / (plan.out + .3));
+    v.warm = 0; v.storm = u < 0 ? lerp(.40, .66, ss(0, TO, t)) : bad && bad < 3 ? lerp(.66, bad === 1 ? .62 : .95, ss(0, 1, u)) : win ? lerp(.66, 0, ss(0, 1.7, u)) : lerp(.66, 1, ss(0, .5, u)); if (win) v.warm = ss(.2, 2.2, u);
+    base(T); v.hurt = plan.before || 0; const x0 = -A / 2 - .5 * v.S; let x = lerp(x0, 0, go) + (win && u > 0 ? (plan.last ? .035 * u : .030 * u + .012 * u * u) * Math.min(A, 1) : 0);
+    if (u < 0) { v.A = v.B = pose(x, 0, .02); wake(dt, 1.3); limp(dt); if (R() < dt * .5) { v.flash = .5; sfx('thunder', .3); } once('creak', t, .5, () => sfx('creak', .5)); once('sea', t, 0, () => sfx('swoosh', .4)); v.cy = -.02;
+      if (t > plan.out) { const f = t - plan.out, at = (a, b) => pt(a < .5 ? 0 : 1, a, b); shake = Math.max(shake, .25 + .5 * f / pre); fireOn(dt, 30 + 60 * f); // the powder catches fire
+        [[.05, .335, .15, .5], [.45, .57, .5, .55], [.78, .565, .15, .7], [1.02, .31, .6, .7], [1.22, .45, .14, .9], [1.36, .6, .35, .8]].forEach(([w, a, b, p], i) => once('pop' + i, f, w, () => { blast(...at(a, b), p); sfx(i % 2 ? 'cannon' : 'crack', .7 + .05 * i); })); }
+      return; }
+    if (bad === 1 || bad === 2) { // hit, but still afloat: she takes the damage and limps on
+      const hits = bad === 1 ? [[.3, .335, .15, 1.3]] : [[.25, .565, .16, 1.3], [.8, .31, .72, 1], [1.3, .58, .71, 1.7]], big = bad === 1 ? .15 : .24, last = hits[hits.length - 1][0];
+      v.hurt = bad === 1 ? (u > .3 ? 1 : 0) : 1 + (u > .25 ? .30 : 0) + (u > .8 ? .35 : 0) + (u > last ? .35 : 0);
+      const k = Math.max(0, u - .3), kick = u > .3 ? -big * Math.exp(-k * .95) * Math.sin(k * 4.2 + .5) : 0; v.A = v.B = pose(x + .016 * Math.max(0, u - 2) * Math.min(A, 1), u > .3 ? -.035 * bad * Math.exp(-k * 1.3) * Math.sin(k * 3) : 0, kick); v.cy = -.02;
+      hits.forEach(([w, a, b, p], i) => once('h' + i, u, w, () => { const [bx, by] = pt(a < .5 ? 0 : 1, a, b); blast(bx, by, p); sfx('boom', .55 + .2 * bad); sfx('crack', .8); if (b < .3) { splash(bx, 1.1); } }));
+      if (bad === 2) { once('z', u, last - .12, () => { bolt(.08 * v.S, .62, v.wl + .72 * v.S); sfx('thunder', .8); }); once('mast', u, last, () => { const [mx, my] = pt(1, .585, .84); add({ k: 'mast', add: 0, x: mx, y: my, vx: .13, vy: .10, g: .42, r: v.S, l: 2.6, rot: v.A[2] * -1, vr: .95, a: 1 }); sfx('creak', 1); }); once('ms', u, last + 1.55, () => { splash(.30 * v.S + .1, 1.7); sfx('splash', .9); }); once('z2', u, 3.6, () => { bolt(-.3 * A, .62, v.hz + .02); sfx('thunder', .45); }); }
+      else once('sp', u, .9, () => { splash(pt(1, .8, .1)[0], 1); sfx('splash', .6); });
+      once('cr2', u, last + .9, () => sfx('creak', .8)); limp(dt); wake(dt, 1); return;
+    }
     if (win) {
-      const lift = Math.sin(cl(u / 1.5) * Math.PI) * .05; v.A = v.B = pose(x, lift * .25, lift * .7); v.port = ss(.4, 4.5, u); wake(dt, 2.2); v.cx = .012 * u * Math.min(A, 1);
+      const lift = Math.sin(cl(u / 1.5) * Math.PI) * .05; v.A = v.B = pose(x, lift * .25, lift * .7); v.port = plan.last ? ss(.4, 4.5, u) : 0; wake(dt, plan.last ? 2.2 : 3); limp(dt); v.cx = (plan.last ? .012 : .020) * u * Math.min(A, 1);
       once('w0', u, 0, () => { sfx('bell', .8); v.flash = .35; }); once('gu', u, .9, () => { gulls(); gulls(); sfx('gulls', .7); }); once('sp', u, .55, () => { splash(pt(1, .82, .1)[0], .9); sfx('splash', .5); });
-      [[1.0, -.25, .30, 'gold'], [1.55, .27, .36, 'rose'], [2.1, 0, .40, 'gold'], [2.75, -.33, .37, 'blue'], [3.2, .34, .27, 'gold'], [3.8, -.08, .33, 'rose'], [4.3, .2, .40, 'gold'], [4.9, -.28, .28, 'gold']].forEach(([at, fx, fy, k], i) => once('f' + i, u, at, () => { firework(fx * Math.min(A, 1.5), fy, k); sfx('cannon', .5); }));
-      if (u > .3 && u < 5) for (let i = 0; i < dt * 34 + R() - .5; i++) add({ k: 'gold', x: R(-.5, .5) * A, y: .55, vx: R(-.03, .03), vy: -R(.09, .2), r: R(.003, .008), l: 5, tw: 1, a: .9 });
+      if (plan.last) [[1.0, -.25, .30, 'gold'], [1.55, .27, .36, 'rose'], [2.1, 0, .40, 'gold'], [2.75, -.33, .37, 'blue'], [3.2, .34, .27, 'gold'], [3.8, -.08, .33, 'rose'], [4.3, .2, .40, 'gold'], [4.9, -.28, .28, 'gold']].forEach(([at, fx, fy, k], i) => once('f' + i, u, at, () => { firework(fx * Math.min(A, 1.5), fy, k); sfx('cannon', .5); }));
+      if (u > .3 && u < 5) for (let i = 0; i < dt * (plan.last ? 34 : 9) + R() - .5; i++) add({ k: 'gold', x: R(-.5, .5) * A, y: .55, vx: R(-.03, .03), vy: -R(.09, .2), r: R(.003, .008), l: 5, tw: 1, a: .9 });
       return;
     }
     // failure: lightning, blast, she breaks in two, burns, goes under, and the camera follows her down
     once('b0', u, 0, () => { bolt(.06 * v.S, .62, v.wl + .78 * v.S); sfx('thunder', .9); shake = .7; }); once('b1', u, .16, () => { v.flash = 1; });
-    once('bm', u, .34, () => { const [bx, by] = [x, v.wl + .12 * v.S]; sfx('boom', 1); sfx('crack', .9); shake = 1.6; v.flash = 1.4; burst(bx, by, 60, { s0: .05, s1: .75, d: 3.2, r: .040, gr: -.02, l: .8, wy: .14, a: .8 }); burst(bx, by, 12, { k: 'hot', s1: .22, d: 3, r: .06, l: .42, a: .7 }); burst(bx, by, 90, { k: 'hot', st: 1, s0: .2, s1: 1.25, d: 1.1, g: .45, r: .0036, l: 1.7 }); burst(bx, by + .06, 16, { k: 'smoke', add: 0, s1: .26, d: 1.3, r: .035, gr: .055, l: 2.0, wy: .20, a: .34 }); for (let i = 0; i < 44; i++) add({ k: 'plank', add: 0, x: bx + R(-.06, .06), y: by + R(-.02, .1), vx: R(-.62, .62), vy: R(.25, 1.05), g: 1.15, r: R(.008, .030), l: 3.4, rot: R(6), vr: R(-12, 12), c: ['#2a170c', '#5a361c', '#7d5230', '#d9c79f'][R(4) | 0] }); splash(bx - .06, 1.3); splash(bx + .08, 1.3); });
+    once('bm', u, .34, () => { const [bx, by] = [x, v.wl + .12 * v.S]; sfx('boom', 1); sfx('crack', .9); shake = 1.6; v.flash = 1.4; burst(bx, by, 60, { s0: .05, s1: .75, d: 3.2, r: .040, gr: -.02, l: .8, wy: .14, a: .8 }); burst(bx, by, 12, { k: 'hot', s1: .22, d: 3, r: .06, l: .42, a: .7 }); burst(bx, by, 90, { k: 'hot', st: 1, s0: .2, s1: 1.25, d: 1.1, g: .45, r: .0036, l: 1.7 }); burst(bx, by + .06, 16, { k: 'smoke', add: 0, s1: .26, d: 1.3, r: .035, gr: .055, l: 2.0, wy: .20, a: .34 }); for (let i = 0; i < 44; i++) add({ k: 'plank', add: 0, x: bx + R(-.06, .06), y: by + R(-.02, .1), vx: R(-.62, .62), vy: R(.25, 1.05), g: 1.15, r: R(.008, .030), l: 3.4, rot: R(6), vr: R(-12, 12), c: ['#2a170c', '#5a361c', '#7d5230', '#d9c79f'][R(4) | 0] }); splash(bx - .06, 1.3); splash(bx + .08, 1.3);
+      if (pre) { blast(bx, by + .1 * v.S, 3.4); v.flash = 1.75; shake = 2.6; sfx('cannon', 1); sfx('deep', .8); add({ k: 'ring', x: bx, y: by + .05, r: .04, gr: 1.5, l: .75, a: .95 }); burst(bx, by + .1, 26, { k: 'smoke', add: 0, s1: .34, d: 1.1, r: .05, gr: .075, l: 3.4, wy: .30, a: .36 }); burst(bx, by + .05, 46, { k: 'fire', st: 1, s0: .4, s1: 1.5, d: .8, g: .7, r: .006, l: 2.4 }); } });
+    if (pre) [[.62, -.22, .20], [.95, .24, .26], [1.35, .02, .34], [1.8, -.12, .14]].forEach(([w, a, b], i) => once('bb' + i, u, w, () => { blast(x + a * v.S, v.wl + b * v.S, 1.5 - .2 * i); sfx(i % 2 ? 'boom' : 'cannon', .7); }));
     once('t2', u, 1.5, () => { bolt(-.3 * A, .62, v.hz + .02); sfx('thunder', .5); }); once('cr', u, 1.25, () => { sfx('crack', .7); splash(x - .2 * v.S, 1); splash(x + .2 * v.S, 1); sfx('splash', .7); });
-    const s = cl(u - .34, 0, 99); v.split = s > 0 ? 1 : 0; v.burn = .56 * out(s / 5.2);
+    const s = cl(u - .34, 0, 99); v.split = s > 0 ? 1 : 0; v.burn = pre ? .62 * out(s / 3) : .56 * out(s / 5.2); const fly = pre ? Math.sin(cl(s / 1.1) * Math.PI) * .15 : 0, wide = pre ? .13 * out(s / 1) : 0;
     const sink = inn((s - .5) / 4.6), k = v.S; const deep = Math.max(0, s - 4.4) * .055;
     if (s > 0) {
-      v.A = [x - k * (.05 * out(s / 1.2) + .07 * ss(1, 5, s)), v.wl + v.bob * (1 - sink) - k * (.05 * out(s / .7) + 1.02 * sink) - deep, v.roll * (1 - sink) - .20 * out(s / .9) - .62 * ss(.7, 4.6, s) - .03 * Math.sin(s * 2), k];
-      v.B = [x + k * (.06 * out(s / 1.2) + .09 * ss(1, 5, s)), v.wl + v.bob * (1 - sink) - k * (.04 * out(s / .7) + .86 * inn((s - .8) / 4.8)) - deep * .8, v.roll * (1 - sink) + .24 * out(s / .9) + .74 * ss(.7, 4.8, s) + .03 * Math.sin(s * 1.7), k];
+      v.A = [x - k * (wide + .05 * out(s / 1.2) + .07 * ss(1, 5, s)), v.wl + v.bob * (1 - sink) - k * (.05 * out(s / .7) + 1.02 * sink) - deep + k * fly, v.roll * (1 - sink) - .20 * out(s / .9) - .62 * ss(.7, 4.6, s) - .03 * Math.sin(s * 2), k];
+      v.B = [x + k * (wide + .06 * out(s / 1.2) + .09 * ss(1, 5, s)), v.wl + v.bob * (1 - sink) - k * (.04 * out(s / .7) + .86 * inn((s - .8) / 4.8)) - deep * .8 + k * fly * .8, v.roll * (1 - sink) + .24 * out(s / .9) + .74 * ss(.7, 4.8, s) + .03 * Math.sin(s * 1.7), k];
     } else v.A = v.B = pose(x);
     if (s > 0 && s < 4) fireOn(dt, 70 * (1 - s / 4.2)); if (s > .6 && s < 3.6 && R() < dt * 9) splash(x + R(-.3, .3) * k, R(.3, .7));
     const dive = ss(2.7, 4.6, s); v.cy = -dive * (k * .86 + .10); v.lens = lerp(-.62 + v.cy, v.wl, ss(2.6, 3.7, s)); once('dp', s, 2.9, () => { sfx('splash', .8); sfx('deep', .9); });
@@ -242,7 +276,7 @@ void main(){
 
   function draw() {
     if (ready) {
-      gl.uniform2f(U.uR, glc.width, glc.height); gl.uniform2f(U.uCam, v.cx, v.cy); for (const [n, x] of [['uT', T % 600], ['uStorm', v.storm], ['uWarm', v.warm], ['uFlash', v.flash], ['uLens', v.lens], ['uHz', v.hz], ['uWL', v.wl], ['uSplit', v.split], ['uBurn', v.burn], ['uPort', v.port], ['uDim', v.dim], ['uSun', v.sun], ['uNight', v.night], ['uLit', v.lit]]) gl.uniform1f(U[n], x); gl.uniform4fv(U.uA, v.A); gl.uniform4fv(U.uB, v.B); gl.uniform1i(U.uTex, 0); gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.uniform2f(U.uR, glc.width, glc.height); gl.uniform2f(U.uCam, v.cx, v.cy); for (const [n, x] of [['uT', T % 600], ['uStorm', v.storm], ['uWarm', v.warm], ['uFlash', v.flash], ['uLens', v.lens], ['uHz', v.hz], ['uWL', v.wl], ['uSplit', v.split], ['uBurn', v.burn], ['uPort', v.port], ['uDim', v.dim], ['uSun', v.sun], ['uNight', v.night], ['uLit', v.lit], ['uHurt', v.hurt || 0]]) gl.uniform1f(U[n], x); gl.uniform4fv(U.uA, v.A); gl.uniform4fv(U.uB, v.B); gl.uniform1i(U.uTex, 0); gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
     g.clearRect(0, 0, W, H); const under = v.lens > v.wl - .02;
     if (v.storm > .5 && v.lens < -1.2) { g.strokeStyle = `rgba(200,212,230,${.05 + .22 * (v.storm - .5) + v.flash * .1})`; g.lineWidth = Math.max(1, H * .0013); g.beginPath(); const n = 90 * Math.min(1.6, A + .5); for (let i = 0; i < n; i++) { const s = 1 + (i % 3) * .35, fx = ((i * .6180339 + T * .11 * s) % 1.2 - .1) * W, fy = ((i * .7548776 + T * (1.7 * s)) % 1.15 - .1) * H, l = H * .045 * s; g.moveTo(fx, fy); g.lineTo(fx - l * .2, fy + l); } g.stroke(); }
@@ -252,6 +286,8 @@ void main(){
       if ((p.add ? 1 : 0) !== pass) continue; const x = X(p.x), y = Y(p.y), r = Math.max(0, p.r) * H, f = p.age / p.l; if (x < -99 || x > W + 99 || y < -150 || y > H + 99) continue; if (p.k !== 'bub' && p.k !== 'plank' && y > clip) continue;
       let a = p.a * (f < .1 ? f * 10 : 1 - Math.max(0, (f - .45) / .55)); if (p.tw) a *= .55 + .45 * Math.sin(p.age * 26 + p.x * 90); if (a <= 0) continue; g.globalAlpha = cl(a);
       if (p.k === 'plank') { g.globalCompositeOperation = 'source-over'; g.save(); g.translate(x, y); g.rotate(p.rot); g.fillStyle = p.c; g.fillRect(-r, -r * .2, r * 2, r * .4); g.restore(); }
+      else if (p.k === 'mast') { if (!has(pics.ship)) continue; const i = pics.ship, k = p.r * H, iw = i.naturalWidth, ih = i.naturalHeight; g.globalCompositeOperation = 'source-over'; g.globalAlpha = cl((v.wl - p.y > -.02 ? 0 : 1) * cl((p.l - p.age) * 4)); g.save(); g.translate(x, y); g.rotate(p.rot); g.filter = 'none'; g.drawImage(i, .455 * iw, .03 * ih, .255 * iw, .265 * ih, -.1275 * .853 * k, -.1325 * k, .255 * .853 * k, .265 * k); g.restore(); }
+      else if (p.k === 'ring') { g.globalCompositeOperation = 'lighter'; g.strokeStyle = '#ffd9a0'; g.globalAlpha = cl(p.a * (1 - f)); g.lineWidth = Math.max(1, H * .02 * (1 - f)); g.beginPath(); g.ellipse(x, y, r, r * .42, 0, 0, 6.283); g.stroke(); }
       else if (p.k === 'gull') { g.globalCompositeOperation = 'source-over'; g.strokeStyle = '#3b3a42'; g.lineWidth = Math.max(1.2, r * .16); const w = Math.sin(p.age * 7 + p.ph) * .5; g.beginPath(); g.moveTo(x - r, y - r * w); g.quadraticCurveTo(x - r * .4, y - r * .35 - r * w * .3, x, y); g.quadraticCurveTo(x + r * .4, y - r * .35 - r * w * .3, x + r, y - r * w); g.stroke(); }
       else if (p.k === 'drop') { g.globalCompositeOperation = 'source-over'; g.fillStyle = '#e9f1f2'; const ln = r * (1 + Math.min(4, Math.abs(p.vy) * 4)); g.beginPath(); g.ellipse(x, y, r * .8, ln, Math.atan2(p.vx, p.vy), 0, 6.283); g.fill(); }
       else if (p.st) { g.globalCompositeOperation = 'lighter'; const tl = .055; g.strokeStyle = STREAK[p.k]; g.lineWidth = Math.max(1, r * 1.1 * (1 - f * .6)); g.lineCap = 'round'; g.beginPath(); g.moveTo(x, y); g.lineTo(X(p.x - p.vx * tl), Y(p.y - p.vy * tl)); g.stroke(); const z = r * 2.6; g.drawImage(sprites[p.k], x - z, y - z, z * 2, z * 2); }
@@ -271,9 +307,9 @@ void main(){
   function start(m) { hold = false; mode = m; t0 = T; fired = {}; parts = []; bolts = []; shake = 0; v.flash = 0; v.storm = 0; if (!running) { running = true; last = performance.now(); slow = .016; if (!window.SEA_FILM) raf = requestAnimationFrame(frame); } size(); }
   return {
     init, onSfx: f => { sfx = f; },
-    ambient(m) { if (mode === m && running && !plan) return; plan = null; fps30 = true; start(m); if (reduced.matches) { advance(.016); setTimeout(() => { if (mode === m) { advance(.016); running = false; } }, 900); } },
+    ambient(m, hurt = 0) { scars = Math.min(2, hurt); if (mode === m && running && !plan) return; plan = null; fps30 = true; start(m); if (reduced.matches) { advance(.016); setTimeout(() => { if (mode === m) { advance(.016); running = false; } }, 900); } },
     // plays one mission; resolves when the last picture is reached
-    mission(ok, outAt) { return new Promise(done => { fps30 = false; plan = { ok, out: outAt, tail: ok ? 6.2 : 7.8, done }; start('act'); }); },
+    mission(ok, outAt, { before = 0, last = false } = {}) { return new Promise(done => { fps30 = false; before = Math.min(2, before); plan = { ok, before, last, out: outAt, tail: ok ? (last ? 6.2 : 5.4) : [5.8, 6.8, 9.3][before], done }; start('act'); }); },
     tale(n) { plan = null; fps30 = false; scene = n; start('tale'); if (n === 'hold' || n === 'down') ['stowaway', 'forger', 'smuggler', 'saboteur'].forEach(x => pic(x + '.jpg')); },
     pause(on) { hold = on; },
     stop() { running = false; cancelAnimationFrame(raf); plan = null; parts = []; },

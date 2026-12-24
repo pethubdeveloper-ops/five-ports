@@ -17,7 +17,8 @@ Then open http://localhost:5000. The port can be changed with the `PORT` environ
 
 - **Game mode.** Simple (crew and pirates only), Navigator (the Navigator knows the pirates, and the Pirate Captain gets one strike at the end) Full crew (adds the Lookout and the Smuggler), Shadows (adds the Forger, a pirate the Navigator cannot see, and with 10 or more players the Stowaway, a pirate who works alone) or Custom (choose the special roles).
 - **Spyglass.** After rounds 2, 3 and 4, its holder secretly sees if one player is Crew or Pirate, then that player holds it.
-- **Time for each step.** 1, 2, 3 or 5 minutes. The game moves on as soon as everyone has answered. If time runs out, the crew is filled at random, a missing vote counts as Approve, and a missing mission card counts as Help.
+- **Ready.** Every player taps *I'm ready* in the lobby before the host can start.
+- **Time for each step.** *Thrill* gives 5 minutes in rounds 1 and 2, 3 minutes in rounds 3 and 4, and 1 minute in round 5. The host can choose 1, 3 or 5 minutes for every round instead. The last minute has its own music. The game moves on as soon as everyone has answered. If time runs out, the crew is filled at random, a missing vote counts as Approve, and a missing mission card counts as Help.
 - **Sound.** On every phone, or on one device only for playing in the same room.
 - **Voice chat.** On or off. Players start with their mic off and turn it on themselves. It needs an https link (the internet version or `play-online`), and is off when sound plays on one device.
 
@@ -88,7 +89,7 @@ It runs on the Cloudflare Workers free plan (`worker.js`, `wrangler.jsonc`). If 
 | `server.js` | The laptop server |
 | `worker.js` | The Cloudflare server |
 | `public/app.js` | Phone and big-screen interface |
-| `public/scene.js` | The painted sea, the safe landing, the sinking and the story film |
+| `public/scene.js` | The painted sea, the ship and its damage, the explosion and the story film |
 | `public/sound.js` | Music, sound effects and volume |
 | `public/voice.js`, `public/voice-worklet.js` | Voice chat: microphone, compression, playback. Voices pass through the server to the same room and are never stored |
 | `public/style.css` | Look and layout |
