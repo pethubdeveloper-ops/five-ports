@@ -22,6 +22,10 @@ Then open http://localhost:5000. The port can be changed with the `PORT` environ
 - **Sound.** On every phone, or on one device only for playing in the same room.
 - **Voice chat.** On or off. Players start with their mic off and turn it on themselves. It needs an https link (the internet version or `play-online`), and is off when sound plays on one device.
 
+## Secret Word mode
+
+A voice game for 4 to 10 players, chosen in the lobby's mode list. Everyone gets the same word, except the spies: 1 spy with 4 or 5 players, 2 with 6 to 8, and 3 with 9 or 10. Each player describes the word for up to a minute, and only the speaker is heard. Then there is a 5-minute discussion with a vote. This repeats until every spy is out. With only 1 spy, the spy who was voted out gets one guess at the word, and a right guess wins. The words are in `word.js`, under `TOPICS`; add your own there.
+
 ## Late friends and forgotten taps
 
 Friends who join after the start watch as spectators and play in the next game. When the game waits for somebody, everyone else sees who it is and can press **Notify**: that phone rings, vibrates where it can, and shows what to tap.

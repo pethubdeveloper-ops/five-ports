@@ -26,7 +26,7 @@ const MODES = {
 };
 const EXTRAS = ['lookout', 'forger', 'smuggler', 'stowaway']; // what the host can switch on in 'custom'
 const BAD = ['saboteur', 'forger', 'smuggler', 'stowaway']; // when a small game has too few pirates, the last ones stay home
-const CHOICES = { roles: [...Object.keys(MODES), 'custom'], minutes: [0, 1, 2, 3, 5], sound: ['all', 'one'], voice: [true, false], glass: [true, false], ...Object.fromEntries(EXTRAS.map(k => [k, [true, false]])) };
+const CHOICES = { hint: [true, false], roles: [...Object.keys(MODES), 'custom', 'word'], minutes: [0, 1, 2, 3, 5], sound: ['all', 'one'], voice: [true, false], glass: [true, false], ...Object.fromEntries(EXTRAS.map(k => [k, [true, false]])) };
 const ROUND_MIN = [5, 5, 3, 3, 1]; // the time gets shorter every round (opts.minutes 0); the host can pick one fixed time instead
 const SHORT = { voteResult: 15, missionResult: 40 }; // seconds a result stays up before the game moves on by itself
 
@@ -37,15 +37,17 @@ function shuffle(a) {
 }
 class Oops extends Error {}
 const need = (ok, msg) => { if (!ok) throw new Oops(msg); };
+const Word = require('./word')(need, shuffle); // the second game: Secret Word
+const IDLE = ['lobby', 'end', 'over'];
 
 class Game {
   constructor(code) {
     this.code = code; this.players = []; this.hostId = null; this.phase = 'lobby'; this.log = []; this.kicks = {}; this.guests = []; this.touched = Date.now();
-    this.opts = { roles: 'navigator', minutes: 0, sound: 'all', voice: true, glass: false, lookout: true, forger: true, smuggler: false, stowaway: false }; this.deadline = 0; this.notice = null; this.noticeId = 0;
+    this.opts = { topic: 'any', hint: true, roles: 'navigator', minutes: 0, sound: 'all', voice: true, glass: false, lookout: true, forger: true, smuggler: false, stowaway: false }; this.deadline = 0; this.notice = null; this.noticeId = 0;
   }
   set(by, k, v) {
     need(by === this.hostId, 'Only the host can change this.');
-    need(Object.hasOwn(CHOICES, k) && CHOICES[k].includes(v), 'That option does not exist.');
+    need(k === 'topic' ? v === 'any' || Word.TOPICS.includes(v) : Object.hasOwn(CHOICES, k) && CHOICES[k].includes(v), 'That option does not exist.');
     need(this.phase === 'lobby' || k === 'sound' || k === 'voice', 'Change this in the lobby.');
     this.opts[k] = v;
   }
@@ -61,7 +63,7 @@ class Game {
   addPlayer(name) {
     name = String(name || '').replace(/[\u0000-\u001f\u007f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 14);
     need(name, 'Type your name first.');
-    const all = [...this.players, ...this.guests]; need(all.length < MAX, 'This room is full (20 players).');
+    const all = [...this.players, ...this.guests]; need(all.length < MAX, 'This room is full (20 players).'); need(this.phase !== 'lobby' || all.length < this.max, `Secret Word is for ${this.min} to ${this.max} players. This room is full.`);
     need(!all.some(p => p.name.toLowerCase() === name.toLowerCase()), 'Someone here already uses that name.');
     const p = { id: randomUUID().slice(0, 8), token: randomUUID(), name };
     if (this.phase !== 'lobby') { this.guests.push(p); this.say(`${name} is watching and plays in the next game.`); return p; } // came late: a spectator until the lobby opens again
@@ -75,6 +77,9 @@ class Game {
     this.players = this.players.filter(p => p.id !== id);
     if (this.hostId === id) this.hostId = this.players[0] ? this.players[0].id : null;
   }
+  get min() { return this.opts.roles === 'word' ? Word.WMIN : MIN; }
+  get max() { return this.opts.roles === 'word' ? Word.WMAX : MAX; }
+  get playing() { return !!this.word && Word.phases.includes(this.phase) || this.phase === 'over'; } // a Secret Word game is on the table
   get n() { return this.players.length; }
   get live() { return this.players.filter(p => !p.out); } // everybody who has not been voted out
   cast(n) { // which special roles sail with n players, and which stay home
@@ -92,8 +97,9 @@ class Game {
   start(by) {
     need(by === this.hostId, 'Only the host can start.');
     need(this.phase === 'lobby', 'The game is already running.');
-    need(this.n >= MIN, `You need at least ${MIN} players.`);
+    need(this.n >= this.min, `You need at least ${this.min} players.`);
     const slow = this.unready(); need(!slow.length, `${slow.length === 1 ? this.find(slow[0]).name + ' is' : slow.length + ' players are'} not ready yet.`);
+    if (this.opts.roles === 'word') return Word.start(this);
     const must = this.cast(this.n).on, order = shuffle(this.players);
     const deck = k => { // pop() deals special roles first, then every spare portrait once, then repeats
       const spare = SPARE[k], own = must.filter(f => f in spare), free = Object.keys(spare).filter(f => !must.includes(f)).map(f => spare[f]);
@@ -111,6 +117,7 @@ class Game {
   unready() { return this.players.filter(p => !p.set && p.id !== this.hostId).map(p => p.id); } // the host is ready when they press start
   aboard(by, on) { need(this.phase === 'lobby', 'The game is already running.'); this.find(by).set = on === true; }
   ready(by) {
+    if (this.playing) return Word.ready(this, by);
     need(this.phase === 'roles', 'That step is over.');
     this.find(by).ready = true;
     if (this.live.every(p => p.ready)) this.newPick();
@@ -161,7 +168,12 @@ class Game {
     this.cards = {}; // nobody, not even the server, keeps who played what
     this.go('missionResult');
   }
+  finished(by) { need(this.playing, 'Not yet.'); Word.finished(this, by); }
+  mayTalk(id) { return !this.playing || Word.mayTalk(this, id); }
+  decode(by, word) { need(this.playing, 'Not yet.'); Word.decode(this, by, word); }
+  accuse(by, id) { need(this.playing, 'Not yet.'); Word.accuse(this, by, id); }
   next(by) {
+    if (this.playing) return Word.next(this, by);
     need(by === this.hostId || by === this.leader().id, 'Only the leader or the host can continue.');
     this.advance();
   }
@@ -212,23 +224,24 @@ class Game {
   }
   // Vote out: only for players who are offline, so nobody can use it to win. More than half of the players who are here must agree.
   voteOut(by, id, online) {
-    const t = this.find(id); need(!['lobby', 'end'].includes(this.phase), 'There is no game running.');
-    need(!this.find(by).out, 'You were voted out of this game.'); need(t && !t.out && id !== by, 'That player is not in the game.'); need(!online(id), `${t.name} is back online.`);
+    const t = this.find(id); need(!IDLE.includes(this.phase), 'There is no game running.');
+    need(!this.find(by).out, 'You are out of this game.'); need(t && !t.out && id !== by, 'That player is not in the game.'); need(!online(id), `${t.name} is back online.`);
     const v = this.kicks[id] || (this.kicks[id] = []); if (v.includes(by)) { this.kicks[id] = v.filter(x => x !== by); return; }
     v.push(by); if (v.length === 1 && this.kickNeed(online) > 1) this.say(`${this.find(by).name} wants to remove ${t.name}, who is offline.`);
   }
   kickNeed(online) { return Math.floor(this.live.filter(p => online(p.id)).length / 2) + 1; }
   checkKicks(online) { // runs whenever somebody votes, leaves or comes back
-    if (['lobby', 'end'].includes(this.phase)) { this.kicks = {}; return; }
+    if (IDLE.includes(this.phase)) { this.kicks = {}; return; }
     for (const id of Object.keys(this.kicks || {})) {
       if (online(id) || !this.find(id) || this.find(id).out) { delete this.kicks[id]; continue; }
-      if (this.kicks[id].filter(b => online(b) && !this.find(b).out).length >= this.kickNeed(online)) { delete this.kicks[id]; this.putOut(id, online); if (this.phase === 'end') return; }
+      if (this.kicks[id].filter(b => online(b) && !this.find(b).out).length >= this.kickNeed(online)) { delete this.kicks[id]; this.putOut(id, online); if (IDLE.includes(this.phase)) return; }
     }
   }
   putOut(id, online = () => true) {
-    const p = this.find(id), g = this.phase, led = this.leader().id === id; p.out = true;
+    const p = this.find(id), g = this.phase, led = !this.playing && this.leader().id === id; p.out = true;
     if (this.hostId === id) this.hostId = (this.live.find(x => online(x.id)) || this.live[0] || this.players[0]).id;
     this.say(`${p.name} was voted out. The game goes on.`);
+    if (this.playing) return Word.putOut(this, p);
     if (!this.live.some(x => x.spy)) return this.finish('loyal', 'No pirates are left on board.');
     if (!this.live.some(x => !x.spy)) return this.finish('spies', 'Only pirates are left on board.');
     const again = () => this.newPick(); // skips a leader who is gone
@@ -241,6 +254,7 @@ class Game {
     else if (g === 'guess') this.go('guess');
   }
   expire() { // time is up: do the fairest thing and keep sailing
+    if (this.playing) return Word.expire(this);
     switch (this.phase) {
       case 'roles': this.players.forEach(p => { p.ready = true; }); this.newPick(); break;
       case 'pick': {
@@ -261,13 +275,14 @@ class Game {
   finish(winner, why) { Object.assign(this, { winner, why }); this.go('end'); }
   lobby(by) {
     need(by === this.hostId, 'Only the host can do that.');
-    this.mission = 0; this.go('lobby'); this.log = []; this.results = []; this.notice = null;
-    this.players.forEach(p => { delete p.spy; delete p.face; delete p.power; delete p.ready; delete p.out; delete p.set; }); this.kicks = {};
+    this.mission = 0; this.go('lobby'); this.log = []; this.results = []; this.word = null; this.notice = null;
+    this.players.forEach(p => { delete p.spy; delete p.face; delete p.power; delete p.ready; delete p.out; delete p.caught; delete p.set; }); this.kicks = {};
     this.players.push(...this.guests); this.guests = []; // the spectators come aboard
   }
   waiting() { // whose tap the game needs right now
+    if (this.playing) return Word.waiting(this);
     const g = this.phase, live = this.live.map(p => p.id), go = () => [...new Set([this.leader().id, this.hostId])];
-    const ids = g === 'lobby' ? (this.unready().length ? this.unready() : this.n >= MIN ? [this.hostId] : []) : g === 'end' ? [this.hostId] : g === 'roles' ? this.live.filter(p => !p.ready).map(p => p.id) : g === 'pick' ? [this.leader().id]
+    const ids = g === 'lobby' ? (this.unready().length ? this.unready() : this.n >= this.min ? [this.hostId] : []) : g === 'end' ? [this.hostId] : g === 'roles' ? this.live.filter(p => !p.ready).map(p => p.id) : g === 'pick' ? [this.leader().id]
       : g === 'vote' ? live.filter(id => !(id in this.votes)) : g === 'mission' ? this.team.filter(id => !(id in this.cards)) : g === 'spyglass' ? [this.holder] : g === 'guess' ? [this.striker().id] : go();
     return ids.filter(id => ['lobby', 'end'].includes(g) || live.includes(id));
   }
@@ -276,7 +291,7 @@ class Game {
   view(id, online) {
     const me = id && this.find(id), guest = id && !me && this.guests.find(p => p.id === id), g = this.phase, end = g === 'end';
     const v = {
-      code: this.code, phase: g, hostId: this.hostId, min: MIN, max: MAX,
+      code: this.code, phase: g, hostId: this.hostId, min: this.min, max: this.max,
       players: this.players.map(p => {
         const o = { id: p.id, name: p.name, online: online(p.id) }; if (p.out) o.out = true; if (g === 'lobby') o.ready = p.id === this.hostId || !!p.set;
         if (end) { o.spy = p.spy; o.face = p.face; if (p.power) o.power = p.power; if (this.struck === p.id) o.struck = true; }
@@ -287,12 +302,13 @@ class Game {
       guests: this.guests.map(p => ({ id: p.id, name: p.name, online: online(p.id) })), opts: this.opts,
       total: this.total || 0, left: this.deadline ? Math.max(0, this.deadline - Date.now()) : null, notice: this.notice, noticeId: this.noticeId
     };
-    if (g === 'lobby') { v.plan = { ...planFor(this.n), ...this.cast(this.n) }; return v; }
+    v.away = IDLE.includes(g) ? [] : this.live.filter(p => !online(p.id)).map(p => { const k = (this.kicks || {})[p.id] || []; return { id: p.id, votes: k.length, need: this.kickNeed(online), mine: !!me && k.includes(me.id) }; });
+    if (this.playing) return Word.view(this, me, v);
+    if (g === 'lobby') { if (this.opts.roles === 'word') { const n = Math.min(this.max, Math.max(this.min, this.n)); v.plan = { n, spies: Word.spiesFor(n) }; v.topics = Word.TOPICS; return v; } v.plan = { ...planFor(this.n), ...this.cast(this.n) }; return v; }
     Object.assign(v, {
       sizes: this.sizes(), needs: PLAN[this.n][2], spyCount: PLAN[this.n][0], mission: this.mission, attempt: this.attempt,
       leaderId: this.leader().id, special: this.special, holder: this.holder, looks: this.looks, team: this.team, results: this.results, log: this.log
     });
-    v.away = end ? [] : this.live.filter(p => !online(p.id)).map(p => { const k = (this.kicks || {})[p.id] || []; return { id: p.id, votes: k.length, need: this.kickNeed(online), mine: !!me && k.includes(me.id) }; });
     if (g === 'guess') v.strikerId = this.striker().id;
     if (me && me.out) v.me.out = true;
     if (me) {
