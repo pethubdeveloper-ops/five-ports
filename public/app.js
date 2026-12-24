@@ -43,13 +43,15 @@ function connect() {
     const m = JSON.parse(ev.data);
     if (m.t === 'state') take(m.s);
     else if (m.t === 'seat') { save({ code: m.code, token: m.token }); history.replaceState(null, '', '/?room=' + m.code); if (Voice.on) tx({ t: 'voice', on: true }); }
-    else if (m.t === 'gone') { Voice.drop(); save(null); state = null; watching = null; sheet = null; history.replaceState(null, '', '/'); render(); }
+    else if (m.t === 'nudge') ring(m.from);
+    else if (m.t === 'nudged') toast(`Notified ${list(m.to.length > 3 ? [...m.to.slice(0, 2), `${m.to.length - 2} more`] : m.to)}.`);
+    else if (m.t === 'gone') { stopRing(); Voice.drop(); save(null); state = null; watching = null; sheet = null; history.replaceState(null, '', '/'); render(); }
     else if (m.t === 'oops') { toast(m.msg); if (watching && !state) { watching = null; render(); } }
   };
   ws.onclose = () => { online = false; render(); setTimeout(connect, Math.min(8000, 500 * 2 ** tries++)); };
 }
 function take(s) {
-  s.voice = s.voice || []; if (s.phase === 'guess' && !s.strikerId) s.strikerId = (s.players.find(p => p.power === 'saboteur') || {}).id; // right after an update, an older server can still be answering
+  s.voice = s.voice || []; s.waiting = s.waiting || []; s.guests = s.guests || []; if (s.phase === 'guess' && !s.strikerId) s.strikerId = (s.players.find(p => p.power === 'saboteur') || {}).id; // right after an update, an older server can still be answering
   const first = !state, was = state && state.phase, old = state; state = s;
   endsAt = s.left == null ? 0 : performance.now() + s.left;
   if (s.notice && s.noticeId !== lastNotice && !first) toast(s.notice);
@@ -105,7 +107,7 @@ async function playMission(s) {
 }
 
 /* ---------- pieces ---------- */
-const P = id => state.players.find(p => p.id === id) || { name: '?' };
+const P = id => state.players.find(p => p.id === id) || state.guests.find(p => p.id === id) || { name: '?' };
 const isMe = id => !!state.me && state.me.id === id;
 const iLead = () => isMe(state.leaderId), iHost = () => isMe(state.hostId), canGo = () => iLead() || iHost();
 const sabs = n => `${n} Sabotage${n > 1 ? 's' : ''}`;
@@ -238,10 +240,10 @@ function sheets() {
       h('h2', null, 'Voice chat'), voiceBox(), h('p.muted', null, 'Earphones stop echo. In the same room, keep your mics off. Voices are not recorded.')],
     away: () => [h('h2', null, 'Go on without them?'), h('p', null, 'If more than half of the players here agree, the offline player is out of this game. If they come back first, the vote is cancelled.'),
       state.away && state.away.length ? h('ul.mics', null, state.away.map(a => h('li.awayrow', null, h('span', null, h('b', null, P(a.id).name), `${a.votes} of ${a.need} votes`), btn(a.mine ? 'Take back my vote' : 'Vote out', () => tx({ t: 'voteout', id: a.id }), a.mine ? '.line' : '')))) : h('p.muted', null, 'Nobody is offline now.'), state.phase === 'mission' ? h('p.muted', null, 'If they are on the ship, their missing card counts as Help.') : null],
-    menu: () => [h('h2', null, 'Menu'), btn('Sound and voice', openSound, '.line'), iHost() ? pick('Voice chat', 'voice', [[true, 'On'], [false, 'Off']]) : null, iHost() ? pick('Sound plays on', 'sound', [['all', 'Every phone'], ['one', 'One device']]) : null, btn('How to play', () => { sheet = 'rules'; render(); }, '.line'), btn('Read the story', openStory, '.line'), iHost() && state.phase !== 'lobby' && state.phase !== 'end' ? btn('Stop this game', () => { sheet = 'stop'; render(); }, '.line') : null],
+    menu: () => [h('h2', null, 'Menu'), state.guests.length ? h('p', null, h('b', null, 'Watching: '), list(state.guests.map(p => p.name)), '. They play in the next game.') : null, btn('Sound and voice', openSound, '.line'), iHost() ? pick('Voice chat', 'voice', [[true, 'On'], [false, 'Off']]) : null, iHost() ? pick('Sound plays on', 'sound', [['all', 'Every phone'], ['one', 'One device']]) : null, btn('How to play', () => { sheet = 'rules'; render(); }, '.line'), btn('Read the story', openStory, '.line'), iHost() && state.phase !== 'lobby' && state.phase !== 'end' ? btn('Stop this game', () => { sheet = 'stop'; render(); }, '.line') : null],
     stop: () => [h('h2', null, 'Stop this game?'), h('p', null, 'Everyone goes back to the lobby and the roles are thrown away.'), btn('Yes, stop the game', () => { sheet = null; tx({ t: 'lobby' }); }, '.line')],
     rules: () => [h('div.seg.tabsw', null, h('div', { role: 'tablist' }, [['play', 'How to play'], ['roles', 'Special roles']].map(([k, t]) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(rulesTab === k), 'aria-pressed': String(rulesTab === k), onclick: () => { rulesTab = k; Sound.fx('flip', .5); redrawSheet(); } }, t)))),
-      rulesTab === 'roles' ? h('ul.folk', null, Object.entries(WHO).map(([k, w]) => h('li' + (w.bad ? '.bad' : ''), null, art(k + '.jpg', ''), h('div', null, h('h3', null, face(k), h('span.side', null, w.bad ? 'Pirate' : 'Crew')), h('p', null, h('b', null, 'Knows: '), w.knows), h('p', null, h('b', null, 'Your job: '), w.job), h('p', null, h('b', null, 'Careful: '), w.care), h('p.muted', null, w.when))))) : h('ol.rules', null, [['Roles', 'Everyone gets a secret card. Pirates know each other. The crew only knows how many there are.'], ['Team', 'The leader picks who sails. Talk it over: who do you trust?'], ['Vote', 'Everyone votes at the same time. A tie is a rejection. If five teams in a row are rejected, the pirates win.'], ['Mission', 'The team plays Help or Sabotage in secret. The crew must play Help. The map shows how many Sabotages the pirates need to sink each ship.'], ['Spyglass', 'If the host turned it on: after rounds 2, 3 and 4, its holder secretly sees if one player is Crew or Pirate. That player holds it next.'], ['Offline', 'If a player loses connection, the others can vote them out so the game goes on. They are back in the next game.'], ['Win', 'Three safe ships and the crew wins. Three sunk ships and the pirates win.'], ['Last strike', 'If the Navigator is on board and the crew wins, the Pirate Captain gets one guess at who it is. A right guess steals the win.']].map(([a, b]) => h('li', null, h('b', null, a + '. '), b)))]
+      rulesTab === 'roles' ? h('ul.folk', null, Object.entries(WHO).map(([k, w]) => h('li' + (w.bad ? '.bad' : ''), null, art(k + '.jpg', ''), h('div', null, h('h3', null, face(k), h('span.side', null, w.bad ? 'Pirate' : 'Crew')), h('p', null, h('b', null, 'Knows: '), w.knows), h('p', null, h('b', null, 'Your job: '), w.job), h('p', null, h('b', null, 'Careful: '), w.care), h('p.muted', null, w.when))))) : h('ol.rules', null, [['Roles', 'Everyone gets a secret card. Pirates know each other. The crew only knows how many there are.'], ['Team', 'The leader picks who sails. Talk it over: who do you trust?'], ['Vote', 'Everyone votes at the same time. A tie is a rejection. If five teams in a row are rejected, the pirates win.'], ['Mission', 'The team plays Help or Sabotage in secret. The crew must play Help. The map shows how many Sabotages the pirates need to sink each ship.'], ['Spyglass', 'If the host turned it on: after rounds 2, 3 and 4, its holder secretly sees if one player is Crew or Pirate. That player holds it next.'], ['Late', 'Friends who join after the start can watch. They play in the next game.'], ['Notify', 'If someone forgets to tap, press Notify. Their phone rings and shows what to do.'], ['Offline', 'If a player loses connection, the others can vote them out so the game goes on. They are back in the next game.'], ['Win', 'Three safe ships and the crew wins. Three sunk ships and the pirates win.'], ['Last strike', 'If the Navigator is on board and the crew wins, the Pirate Captain gets one guess at who it is. A right guess steals the win.']].map(([a, b]) => h('li', null, h('b', null, a + '. '), b)))]
   }[sheet]();
   return h('div.sheet', { 'data-kind': sheet, onclick: e => { if (e.target === e.currentTarget) close(); } }, h('div.panel', { role: 'dialog', 'aria-modal': 'true' }, h('div.pbody', null, body), btn(sheet === 'stop' ? 'Keep playing' : 'Close', close)));
 }
@@ -313,7 +315,7 @@ function lobby() {
     iHost() ? [h('fieldset.modes', null, h('legend', null, 'Game mode'), Object.entries(ROLES).map(([k, r]) => h('button', { type: 'button', 'aria-pressed': String(s.opts.roles === k), onclick: () => tx({ t: 'set', k: 'roles', v: k }) }, h('b', null, r[0]), h('span', null, r[1])))),
       s.opts.roles === 'custom' ? h('div.sws', null, h('p.muted', null, 'The Navigator and the Pirate Captain are always in.'), ['lookout', 'smuggler', 'forger', 'stowaway'].map(k => flick(k, face(k), WHO[k].line))) : null,
       h('div.sws', null, flick('glass', 'Spyglass', 'After rounds 2, 3 and 4, one player secretly checks if someone is Crew or Pirate. Best with 7 or more.')), pick('Time for each step', 'minutes', [1, 2, 3, 5].map(m => [m, m + ' min'])), pick('Voice chat', 'voice', [[true, 'On'], [false, 'Off']]), pick('Sound plays on', 'sound', [['all', 'Every phone'], ['one', 'One device']])] : h('p.muted.hint', null, `${ROLES[s.opts.roles][0]} mode, ${s.opts.minutes} minutes for each step. ${ROLES[s.opts.roles][1]}`)),
-  h('footer.dock', null, iHost() ? btn(left > 0 ? `Need ${left} more player${left > 1 ? 's' : ''}` : 'Start the voyage', () => tx({ t: 'start' }), '', left > 0) : h('p.center', null, `Waiting for ${P(s.hostId).name} to start.`),
+  h('footer.dock', null, iHost() ? btn(left > 0 ? `Need ${left} more player${left > 1 ? 's' : ''}` : 'Start the voyage', () => tx({ t: 'start' }), '', left > 0) : nudgeBar() || h('p.center', null, `Waiting for ${P(s.hostId).name} to start.`),
     h('div.tabs', null, link('How to play', () => { sheet = 'rules'; render(); }), link('Read the story', openStory), link('Leave room', () => tx({ t: 'leave' }))))];
 }
 function action() { // [what fills the screen, the main button]
@@ -352,15 +354,40 @@ function glassCard(n, spy) { // same hold-to-look rule as the role card
 }
 const waitLine = t => h('p.center.muted', null, t);
 const endCrew = () => h('ul.ends', null, state.players.map((p, i) => h('li' + (p.spy ? '.spy' : '') + (p.struck ? '.struck' : ''), { style: `animation-delay:${.2 + i * step()}s` }, pic(p.face), h('b', null, p.name), h('span.r', null, p.power === 'saboteur' ? 'Captain' : p.power ? cap(p.power) : p.spy ? 'Pirate' : 'Crew'))));
+/* ---------- calling a player who forgot to tap ---------- */
+const BELL = 'M6 16.500V11a6 6 0 0 1 12 0v5.500l1.800 2H4.200zM10 21h4M12 3v2';
+const myTurn = () => !!(state && state.me && state.waiting.includes(state.me.id));
+const TODO = {
+  lobby: () => 'Tap “Start the voyage”.', roles: () => 'Look at your role, then tap “I\'ve seen my role”.', pick: () => 'Pick your team, then tap “Ask for a vote”.', vote: () => 'Tap Approve or Reject.',
+  voteResult: () => state.last.passed ? 'Tap “Set sail”.' : 'Tap “Continue”.', mission: () => 'Play your card in secret.', missionResult: () => 'Tap “Continue”.', spyglass: () => state.looked ? 'Tap “Hand it over”.' : 'Choose a player to check.', guess: () => 'Choose who you think is the Navigator.', end: () => 'Tap “Play again”.'
+};
+const $ring = $('ring'); let nudgedAt = -1e9, dueKey = '', dueAt = 0, reminded = 0;
+function ring(from) {
+  if (!myTurn()) return; Sound.fx('bell', 1); Sound.fx('bell', 1, .45); Sound.fx('bell', 1, .9); buzz([250, 120, 250, 120, 500]);
+  const ok = btn('OK, I\'m on it', () => { stopRing(); sheet = null; if (cine) cine.skip(); if (story) closeStory(); render(); });
+  $ring.replaceChildren(h('div.call', { role: 'alertdialog', 'aria-label': 'Your turn' }, svg(BELL), h('h2', null, 'It\'s your turn!'), h('p', null, `${from} is waiting for you.`), h('p.do', null, TODO[state.phase]()), ok)); $ring.hidden = false; ok.focus({ preventScroll: true });
+}
+function stopRing() { $ring.hidden = true; $ring.replaceChildren(); }
+function nudgeBar() { // who the game is waiting for, with a button that rings their phone
+  if (!state.me || myTurn()) return null; const who = state.waiting.map(P).filter(p => p.online), n = who.length; if (!n) return null; const sent = performance.now() - nudgedAt < 5000;
+  return h('div.nudge', null, h('span', null, 'Waiting for ', h('b', null, n > 2 ? `${who[0].name} and ${n - 1} more` : list(who.map(p => p.name)))),
+    h('button.ringbtn', { type: 'button', disabled: sent, onclick: () => { nudgedAt = performance.now(); tx({ t: 'nudge' }); render(); setTimeout(render, 5100); } }, svg(BELL), sent ? 'Sent' : 'Notify'));
+}
+setInterval(() => { // the player's own reminder: the button glows, then a soft bell
+  const k = myTurn() && !cine ? lastKey : '', now = performance.now(); if (k !== dueKey) { dueKey = k; dueAt = now; reminded = 0; }
+  const t = (now - dueAt) / 1000, on = !!k && !['lobby', 'end'].includes(state.phase); document.body.classList.toggle('due', on && t > 8);
+  if (on && ((t > 15 && reminded === 0) || (t > 45 && reminded === 1))) { reminded++; Sound.fx('bell', .6); buzz([80, 80, 80]); }
+  const title = on ? 'Your turn! Five Ports' : 'Five Ports'; if (document.title !== title) document.title = title;
+}, 500);
 function awayBar() { // somebody is offline: offer the vote to go on without them
-  const s = state; if (s.me.out) return h('p.outnote', null, s.phase === 'end' ? 'You are back in the next game.' : 'You were voted out while you were away. You can watch, and you are back in the next game.');
+  const s = state; if (s.me.guest) return h('p.outnote', null, s.phase === 'end' ? 'You play in the next game.' : 'You are watching. You play in the next game.'); if (s.me.out) return h('p.outnote', null, s.phase === 'end' ? 'You are back in the next game.' : 'You were voted out while you were away. You can watch, and you are back in the next game.');
   if (!s.away || !s.away.length) return null; const a = s.away.slice().sort((x, y) => y.votes - x.votes), one = a[0], n = a.length;
   return h('button.away' + (one.votes && !one.mine ? '.hot' : ''), { type: 'button', onclick: () => { sheet = 'away'; render(); } }, h('span', null, n > 1 ? `${n} players are offline` : `${P(one.id).name} is offline`), h('b', null, one.votes ? `Vote out: ${one.votes} of ${one.need}` : 'Vote out'));
 }
 function gameScreen() {
-  const [main, foot] = action(), mid = !['roles', 'end'].includes(state.phase);
-  return [bar(), state.phase !== 'roles' ? map() : null, h('main.play.' + state.phase, null, main), h('footer.dock', null, awayBar(), foot,
-    mid ? h('div.tabs', null, link('My role', () => { sheet = 'role'; render(); }), link('Past votes', () => { sheet = 'votes'; render(); }), link('Menu', () => { sheet = 'menu'; render(); })) : null)];
+  const [main, foot] = action(), mid = !['roles', 'end'].includes(state.phase), call = nudgeBar(), idle = !foot || (foot.nodeName === 'P' && foot.classList.contains('muted')), me = state.me;
+  return [bar(), state.phase !== 'roles' ? map() : null, h('main.play.' + state.phase, null, main), h('footer.dock', null, awayBar(), call, call && idle ? null : foot,
+    mid || me.guest ? h('div.tabs', null, me.guest ? link('Leave room', () => tx({ t: 'leave' })) : link('My role', () => { sheet = 'role'; render(); }), link('Past votes', () => { sheet = 'votes'; render(); }), link('Menu', () => { sheet = 'menu'; render(); })) : null)];
 }
 function tv() {
   const s = state;
@@ -392,6 +419,7 @@ function render() {
   const next = [inHome ? home() : big ? tv() : state.phase === 'lobby' ? lobby() : gameScreen(), open ? null : sheets()].flat().filter(Boolean);
   if (open) { [...$app.children].forEach(c => { if (c !== open) c.remove(); }); open.before(...next); const v = open.querySelector('.vbox'); if (v) v.replaceWith(voiceBox()); } else $app.replaceChildren(...next);
   const m2 = document.querySelector('main'); if (m2) m2.scrollTop = y;
+  if (key !== lastKey || !myTurn()) stopRing(); // the pop-up never outlives the step it was about
   lastKey = key; tickClock(); netNote(); keepAwake();
 }
 function scenery() { // the living sea behind the home, lobby and final screens

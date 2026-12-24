@@ -68,6 +68,13 @@ class Rooms {
     if (m.t === 'resume') { const r = this.rooms.get(String(m.code || '')), p = r && r.game.byToken(m.token); return p ? this.attach(ws, r, p) : this.send(ws, { t: 'gone' }); }
     const room = ws.room, id = ws.pid; if (!room || !id) throw new Oops('Join a room first.');
     const g = room.game;
+    if (!g.find(id) && !['leave', 'voice', 'nudge'].includes(m.t)) throw new Oops('You are watching this game. You play in the next one.');
+    if (m.t === 'nudge') { // call whoever the game is waiting for
+      const now = Date.now(), on = this.here(room), who = g.waiting().filter(x => x !== id && on.has(x)); if (now - (ws.nudged || 0) < 4000) throw new Oops('Wait a few seconds before you notify again.');
+      if (!who.length) throw new Oops('Nobody to notify right now.'); ws.nudged = now; const from = [...g.players, ...g.guests].find(p => p.id === id).name;
+      for (const s of room.socks) if (who.includes(s.pid)) this.send(s, { t: 'nudge', from });
+      return this.send(ws, { t: 'nudged', to: who.map(x => g.find(x).name) });
+    }
     switch (m.t) {
       case 'start': g.start(id); break; case 'ready': g.ready(id); break; case 'propose': g.propose(id); break; case 'next': g.next(id); break;
       case 'lobby': g.lobby(id); break; case 'handover': g.handOver(id); break; case 'toggle': g.toggle(id, m.id); break; case 'strike': g.strike(id, m.id); break;

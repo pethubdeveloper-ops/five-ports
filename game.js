@@ -39,7 +39,7 @@ const need = (ok, msg) => { if (!ok) throw new Oops(msg); };
 
 class Game {
   constructor(code) {
-    this.code = code; this.players = []; this.hostId = null; this.phase = 'lobby'; this.log = []; this.kicks = {}; this.touched = Date.now();
+    this.code = code; this.players = []; this.hostId = null; this.phase = 'lobby'; this.log = []; this.kicks = {}; this.guests = []; this.touched = Date.now();
     this.opts = { roles: 'navigator', minutes: 5, sound: 'all', voice: true, glass: false, lookout: true, forger: true, smuggler: false, stowaway: false }; this.deadline = 0; this.notice = null; this.noticeId = 0;
   }
   set(by, k, v) {
@@ -55,20 +55,21 @@ class Game {
   say(text) { this.notice = text; this.noticeId++; }
   static from(data) { const g = new Game(data.code), opts = { ...g.opts, ...data.opts }; return Object.assign(g, data, { opts }); } // a saved game comes back exactly as it was
   find(id) { return this.players.find(p => p.id === id); }
-  byToken(t) { return typeof t === 'string' && this.players.find(p => p.token === t); }
+  byToken(t) { return typeof t === 'string' && [...this.players, ...this.guests].find(p => p.token === t); }
 
   addPlayer(name) {
     name = String(name || '').replace(/[\u0000-\u001f\u007f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 14);
     need(name, 'Type your name first.');
-    need(this.phase === 'lobby', 'This game has already started. Ask the host to go back to the lobby.');
-    need(this.players.length < MAX, 'This room is full (20 players).');
-    need(!this.players.some(p => p.name.toLowerCase() === name.toLowerCase()), 'Someone here already uses that name.');
+    const all = [...this.players, ...this.guests]; need(all.length < MAX, 'This room is full (20 players).');
+    need(!all.some(p => p.name.toLowerCase() === name.toLowerCase()), 'Someone here already uses that name.');
     const p = { id: randomUUID().slice(0, 8), token: randomUUID(), name };
+    if (this.phase !== 'lobby') { this.guests.push(p); this.say(`${name} is watching and plays in the next game.`); return p; } // came late: a spectator until the lobby opens again
     this.players.push(p);
     if (!this.hostId) this.hostId = p.id;
     return p;
   }
   removePlayer(id) {
+    if (this.guests.some(p => p.id === id)) { this.guests = this.guests.filter(p => p.id !== id); return; }
     need(this.phase === 'lobby', 'Players can only leave from the lobby.');
     this.players = this.players.filter(p => p.id !== id);
     if (this.hostId === id) this.hostId = this.players[0] ? this.players[0].id : null;
@@ -258,11 +259,18 @@ class Game {
     need(by === this.hostId, 'Only the host can do that.');
     this.go('lobby'); this.log = []; this.results = []; this.notice = null;
     this.players.forEach(p => { delete p.spy; delete p.face; delete p.power; delete p.ready; delete p.out; }); this.kicks = {};
+    this.players.push(...this.guests); this.guests = []; // the spectators come aboard
+  }
+  waiting() { // whose tap the game needs right now
+    const g = this.phase, live = this.live.map(p => p.id), go = () => [...new Set([this.leader().id, this.hostId])];
+    const ids = g === 'lobby' ? (this.n >= MIN ? [this.hostId] : []) : g === 'end' ? [this.hostId] : g === 'roles' ? this.live.filter(p => !p.ready).map(p => p.id) : g === 'pick' ? [this.leader().id]
+      : g === 'vote' ? live.filter(id => !(id in this.votes)) : g === 'mission' ? this.team.filter(id => !(id in this.cards)) : g === 'spyglass' ? [this.holder] : g === 'guess' ? [this.striker().id] : go();
+    return ids.filter(id => ['lobby', 'end'].includes(g) || live.includes(id));
   }
 
   // What one screen is allowed to know. id = null means the shared big screen, which gets no secrets.
   view(id, online) {
-    const me = id && this.find(id), g = this.phase, end = g === 'end';
+    const me = id && this.find(id), guest = id && !me && this.guests.find(p => p.id === id), g = this.phase, end = g === 'end';
     const v = {
       code: this.code, phase: g, hostId: this.hostId, min: MIN, max: MAX,
       players: this.players.map(p => {
@@ -271,7 +279,8 @@ class Game {
         else if (g === 'guess' && p.spy) { o.spy = true; if (p.power === 'saboteur') o.power = 'saboteur'; } // the spies step forward
         return o;
       }),
-      me: me ? { id: me.id, name: me.name } : null, opts: this.opts,
+      me: me ? { id: me.id, name: me.name } : guest ? { id: guest.id, name: guest.name, guest: true, out: true } : null, waiting: this.waiting(),
+      guests: this.guests.map(p => ({ id: p.id, name: p.name, online: online(p.id) })), opts: this.opts,
       left: this.deadline ? Math.max(0, this.deadline - Date.now()) : null, notice: this.notice, noticeId: this.noticeId
     };
     if (g === 'lobby') { v.plan = { ...planFor(this.n), ...this.cast(this.n) }; return v; }
